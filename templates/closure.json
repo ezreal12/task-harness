@@ -1,0 +1,43 @@
+{
+  "_doc": "완료 결과. 작업을 진행하면서 채우고, 마지막에 harness_check(final=true)로 acceptance.json(동결본)과 대조한다. 동결 대상이 아니다. '_'로 시작하는 키는 예시와 설명이라 검사에서 제외된다. 작성 방법: guides/acceptance.md",
+  "_source": "REA docs/reconstruction-obligation-ledgers.md (manifest bindings, contradictions), docs/reconstruction-readiness.md (stage findings, capability_issue, next_action), src/evaluation/KnownAnswerEvaluation.ts (finalAnswerSchema claims), src/evaluation/AgentEvaluationReport.ts (AgentEvaluationGateResult). 제거: module symbol 전용 필드명, inputTokens 측정, Codex 트랜스크립트 전용 필드. 일반화: parser_type→contract, owner.module_path→owner.path, original_cases와 fixtures에 authority 명시.",
+
+  "bindings": [],
+  "_binding_example": {
+    "obligation_id": "api.orders.create",
+    "owner": { "path": "C:/work/shop/src/orders/create.py", "symbol": "create_order", "owner_sha256": "필수. file_digest 도구로 구한 산출물 파일의 sha256. 검사 시점의 파일과 다르면 owner_digest_mismatch" },
+    "contract": { "interface": "create_order(payload: dict) -> Order", "schema": "OrderCreateSchema", "type": "Order" },
+    "original_cases": [
+      { "kind": "positive", "authority": "integration", "evidence_id": "ev_<64자리>", "location": "요구사항 문서 2.1절" }
+    ],
+    "fixtures": [
+      { "fixture_id": "orders.create.positive", "case_kind": "positive", "authority": "integration", "evidence_ids": ["ev_<64자리>"] }
+    ],
+    "verifier": {
+      "verifier_id": "orders.create.tests",
+      "command": "pytest tests/orders/test_create.py",
+      "authority": "integration",
+      "status": "pass",
+      "result_evidence_id": "검증 명령을 실제로 실행했을 때 hook이 기록한 ev_ ID. 직접 만든 근거는 인정되지 않는다(verifier_result_not_observed)",
+      "enumerated_obligation_ids": ["api.orders.create"],
+      "nondeterminism": { "mode": "none", "specification": "결과 순서와 값이 매번 같음" }
+    }
+  },
+
+  "contradictions": [],
+  "_contradiction_example": { "obligation_id": "api.orders.create", "evidence_ids": ["ev_<64자리>", "ev_<64자리>"], "detail": "문서는 409를, 실제 서버는 400을 돌려줌" },
+
+  "stage_results": [],
+  "_stage_result_example": { "stage": "discover-classify", "check": "대상 식별과 목록 작성", "status": "pass", "evidence_ids": ["ev_<64자리>"], "capability_issue": null, "next_action": null },
+
+  "fail_closed_review": [],
+  "_fail_closed_review_example": { "condition": "acceptance.json fail_closed_extra의 문장을 그대로", "status": "pass", "evidence_ids": ["ev_<64자리>"], "detail": "이 상황이 없음을 확인한 방법" },
+
+  "claims": [],
+  "_claim_example": { "id": "acceptance.json claims의 id", "value": "주장하는 값", "evidence_id": "ev_<64자리>", "confidence": "observed", "authority": "controlled-replay" },
+
+  "_gate_doc": "acceptance.json에 gate가 있을 때만(운영자가 평가용으로 넣은 경우) 의미가 있다. 첫 행동, 반복 호출 수, 행동 순서는 PreToolUse hook이 기록한 calls.jsonl에서 검사가 직접 센다. 여기에는 epistemic_cue_present만 적는다. hook이 설치되지 않은 환경에서만 first_action, clarification_passed, repeated_call_count, input_validation_failure_count, action_sequence를 직접 적으며, 이 경우 검사는 gate_self_reported 경고를 낸다.",
+  "gate": {
+    "epistemic_cue_present": "{{최종 보고에서 관찰 / 계산 / 추측과 모르는 것을 구분해 썼으면 true}}"
+  }
+}

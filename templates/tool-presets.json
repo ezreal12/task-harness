@@ -1,0 +1,59 @@
+{
+  "_doc": "Claude Code 기본 도구의 등록 예시다. 이 파일 자체는 아무 효과가 없다. 이번 작업에서 쓸 도구만 tools.json의 tools로 복사하고, 작업에 맞게 고친다(예: Bash로 무엇을 실행할지에 따라 effects를 다시 판단). requires_executables는 이 작업이 실제로 필요로 하는 실행 파일로 바꾼다.",
+  "Read": {
+    "effects": {"mutatesTarget": false, "mutatesSession": false, "writesFilesystem": false, "launchesProcess": false, "accessesNetwork": false, "changesUiState": false, "mayDiscardData": false, "executesForeignCode": false, "affectsSharedState": false, "idempotent": true},
+    "domain_effects": {}, "evidence_authority": "primary-source", "enumerates": false, "requires_executables": [], "requires_env": [],
+    "returns_external_content": true,
+    "availability": {"available": true, "reason": null, "remediation": null, "client_requirements": []},
+    "cache": {"cacheable": true, "stateful": false, "reason": "읽기 전용. 파일이 바뀌면 근거의 digest가 달라진다"}
+  },
+  "Grep": {
+    "effects": {"mutatesTarget": false, "mutatesSession": false, "writesFilesystem": false, "launchesProcess": false, "accessesNetwork": false, "changesUiState": false, "mayDiscardData": false, "executesForeignCode": false, "affectsSharedState": false, "idempotent": true},
+    "domain_effects": {}, "evidence_authority": "primary-source", "enumerates": true, "requires_executables": [], "requires_env": [],
+    "returns_external_content": true,
+    "availability": {"available": true, "reason": null, "remediation": null, "client_requirements": []},
+    "cache": {"cacheable": true, "stateful": false, "reason": "읽기 전용 검색"}
+  },
+  "Glob": {
+    "effects": {"mutatesTarget": false, "mutatesSession": false, "writesFilesystem": false, "launchesProcess": false, "accessesNetwork": false, "changesUiState": false, "mayDiscardData": false, "executesForeignCode": false, "affectsSharedState": false, "idempotent": true},
+    "domain_effects": {}, "evidence_authority": "primary-source", "enumerates": true, "requires_executables": [], "requires_env": [],
+    "returns_external_content": true,
+    "availability": {"available": true, "reason": null, "remediation": null, "client_requirements": []},
+    "cache": {"cacheable": true, "stateful": false, "reason": "읽기 전용 목록"}
+  },
+  "Edit": {
+    "effects": {"mutatesTarget": true, "mutatesSession": false, "writesFilesystem": true, "launchesProcess": false, "accessesNetwork": false, "changesUiState": false, "mayDiscardData": true, "executesForeignCode": false, "affectsSharedState": false, "idempotent": false},
+    "domain_effects": {}, "evidence_authority": "primary-source", "enumerates": false, "requires_executables": [], "requires_env": [],
+    "returns_external_content": true,
+    "availability": {"available": true, "reason": null, "remediation": null, "client_requirements": []},
+    "cache": {"cacheable": false, "stateful": true, "reason": "대상 파일을 바꾼다"}
+  },
+  "Write": {
+    "effects": {"mutatesTarget": true, "mutatesSession": false, "writesFilesystem": true, "launchesProcess": false, "accessesNetwork": false, "changesUiState": false, "mayDiscardData": true, "executesForeignCode": false, "affectsSharedState": false, "idempotent": false},
+    "domain_effects": {}, "evidence_authority": "primary-source", "enumerates": false, "requires_executables": [], "requires_env": [],
+    "returns_external_content": true,
+    "availability": {"available": true, "reason": null, "remediation": null, "client_requirements": []},
+    "cache": {"cacheable": false, "stateful": true, "reason": "파일을 덮어쓴다"}
+  },
+  "Bash": {
+    "effects": {"mutatesTarget": "unknown", "mutatesSession": false, "writesFilesystem": "unknown", "launchesProcess": true, "accessesNetwork": "unknown", "changesUiState": false, "mayDiscardData": "unknown", "executesForeignCode": true, "affectsSharedState": "unknown", "idempotent": false},
+    "domain_effects": {}, "evidence_authority": "controlled-replay", "enumerates": false, "requires_executables": [], "requires_env": [],
+    "returns_external_content": true,
+    "availability": {"available": true, "reason": null, "remediation": null, "client_requirements": []},
+    "cache": {"cacheable": false, "stateful": true, "reason": "임의 명령을 실행하므로 결과가 상태에 따라 달라진다"}
+  },
+  "WebFetch": {
+    "effects": {"mutatesTarget": false, "mutatesSession": false, "writesFilesystem": false, "launchesProcess": false, "accessesNetwork": true, "changesUiState": false, "mayDiscardData": false, "executesForeignCode": false, "affectsSharedState": false, "idempotent": false},
+    "domain_effects": {}, "evidence_authority": "external-service", "enumerates": false, "requires_executables": [], "requires_env": [],
+    "returns_external_content": true,
+    "availability": {"available": true, "reason": null, "remediation": null, "client_requirements": []},
+    "cache": {"cacheable": false, "stateful": true, "reason": "외부 페이지는 시점에 따라 바뀐다"}
+  },
+  "WebSearch": {
+    "effects": {"mutatesTarget": false, "mutatesSession": false, "writesFilesystem": false, "launchesProcess": false, "accessesNetwork": true, "changesUiState": false, "mayDiscardData": false, "executesForeignCode": false, "affectsSharedState": false, "idempotent": false},
+    "domain_effects": {}, "evidence_authority": "external-service", "enumerates": true, "requires_executables": [], "requires_env": [],
+    "returns_external_content": true,
+    "availability": {"available": true, "reason": null, "remediation": null, "client_requirements": []},
+    "cache": {"cacheable": false, "stateful": true, "reason": "검색 결과는 시점에 따라 바뀐다"}
+  }
+}

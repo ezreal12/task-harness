@@ -1,0 +1,71 @@
+{
+  "_doc": "완료 기준. 작업을 실행하기 전에 채우고 MCP 도구 acceptance_freeze로 동결한다. 동결한 뒤에는 acceptance_freeze(revise=true, reason)로만 고친다. '_'로 시작하는 키는 설명이라 검사와 동결 다이제스트에서 제외된다. 작성 방법: guides/acceptance.md",
+  "_source": "REA docs/reconstruction-obligation-ledgers.md (reviewed_obligations), docs/reconstruction-readiness.md (Required stages, Fail-closed rules), src/evaluation/KnownAnswerEvaluation.ts (FixtureClaimExpectation), src/evaluation/AgentEvaluationReport.ts (agentEvaluationPassed). 제거: artifact_sha256 / application_node_id / semantic_node_id, RE 전용 권위 이름(process, renderer, native-abi 등), linkedSubjects, 함수 비교 범위. 일반화: application_layer→area, requires_parser_type→requires_contract, 권위 단계는 authority_levels로 작업마다 정의.",
+
+  "task_id": "{{charter.md의 task_id}}",
+
+  "_authority_levels_doc": "검증 권위 단계를 약한 것부터 강한 것 순서로 적는다. 의무의 required_*_authority와 closure.json의 authority는 이 목록의 값만 쓸 수 있다. 목록에서 뒤에 있을수록 강하며, 약한 단계의 검증으로 강한 단계가 필요한 의무를 닫을 수 없다. 예: [\"static-read\", \"unit\", \"integration\", \"end-to-end\"]",
+  "authority_levels": ["{{가장 약한 검증 단계}}", "{{가장 강한 검증 단계}}"],
+
+  "_case_kinds_doc": "의무가 덮어야 할 경우의 종류. REA 기본값 positive / negative / malformed는 남기고, 작업에 필요한 종류(boundary, cancellation, teardown 등)를 더한다.",
+  "case_kinds": ["positive", "negative", "malformed"],
+
+  "_obligations_doc": "의무 하나 = 완료라고 말하려면 반드시 증명해야 하는 결과 하나. 닫히려면 closure.json의 binding에 책임 산출물(owner), 필요 시 계약(contract), required_case_kinds를 모두 덮는 original_cases와 fixtures, 통과한 verifier가 모두 있어야 한다. disposition이 blocked / out-of-scope인 필수 의무는 기록만 되고 검증된 것으로 치지 않는다.",
+  "obligations": [
+    {
+      "obligation_id": "{{area.family.name 형식의 고정 ID}}",
+      "obligation_version": 1,
+      "title": "{{이 의무가 보장하는 것 한 문장}}",
+      "area": "{{작업 영역}}",
+      "family": "{{의무 묶음 이름}}",
+      "target": { "location": "{{의무가 걸린 대상 위치: 파일 경로, 함수, 엔드포인트, 문서 절}}" },
+      "required": true,
+      "required_case_kinds": ["positive", "negative", "malformed"],
+      "required_original_authority": "{{원래 요구나 기준 동작을 확인한 근거에 필요한 authority_levels 값}}",
+      "required_fixture_authority": "{{결과를 검증하는 케이스에 필요한 authority_levels 값}}",
+      "required_verifier_authority": "{{최종 검증자에 필요한 authority_levels 값}}",
+      "requires_contract": false,
+      "dependency_obligation_ids": [],
+      "residual_unknown_ids": [],
+      "unavailable_authority": [],
+      "required_next_evidence": ["{{이 의무를 닫으려면 다음에 얻어야 할 근거}}"],
+      "disposition": "active"
+    }
+  ],
+
+  "_stages_doc": "완료로 인정받기 위해 거칠 단계. 각 단계의 각 required_check는 closure.json의 stage_results에 정확히 한 번 나타나야 하고, 근거 ID가 있어야 하며, status가 pass여야 한다. fail / unknown / unsupported / truncated / skipped는 합쳐서 pass가 되지 않는다. 앞 3개와 preserve-contradictions, verify-closure는 범용 단계다. export-replay는 진입 경로가 여럿이거나 재실행이 필요한 작업에서만 남긴다. {{작업 고유 단계}}는 REA의 static-analysis / reactive-scenarios / compare-authority-candidate 자리이며, 작업에 맞게 이름과 체크를 정한다.",
+  "stages": [
+    { "stage": "discover-classify", "required_checks": ["대상 식별과 목록 작성", "맞는 작업 방식 선택", "보이는 한계를 정확히 기록"] },
+    { "stage": "diagnose-environment", "required_checks": ["환경 고장과 작업 실패 구분", "도구·버전 차이 탐지", "복구 후 상태 변화 확인"] },
+    { "stage": "acquire-authority", "required_checks": ["부족한 권한 범위 보고", "좁은 승인 범위로 재개", "범위를 넓힐 때 다시 확인", "거부되면 아무것도 실행하지 않음"] },
+    { "stage": "{{작업 고유 단계 이름}}", "required_checks": ["{{이 단계의 필수 체크}}"] },
+    { "stage": "preserve-contradictions", "required_checks": ["모순된 근거를 기록하고 계속 진행", "모순에 영향받는 결론 보류", "영향받지 않는 결론 유지"] },
+    { "stage": "verify-closure", "required_checks": ["미완료 결과 탐지", "검증자로 의무를 하나씩 닫음", "약한 권위로 닫으려는 시도 거부"] },
+    { "stage": "export-replay", "required_checks": ["진입 경로가 여럿이면 같은 결과", "재실행 결과가 결정적", "변조되거나 오래된 입력 거부"] }
+  ],
+
+  "_fail_closed_extra_doc": "범용 실패 조건(harness_check(final=true)에 내장)에 더해, 이 작업에서 '준비 안 됨'으로 볼 상황. 각 조건은 closure.json의 fail_closed_review에서 pass로 확인되어야 한다. 없으면 빈 목록 [].",
+  "fail_closed_extra": ["{{이 작업에서 준비 안 됨으로 볼 상황}}"],
+
+  "_claims_doc": "작업 결과로 내놓을 주장과 그 주장이 통과하려면 맞아야 할 출처. 값만 맞아서는 통과하지 못하고, 그 값을 낸 근거의 operation, authority, confidence까지 맞아야 한다. 실행 전에는 결과 값을 모르는 경우가 많으므로, 그때는 kind를 condition으로 두고 check에 확인 방법을 적는다. 하네스 자체를 평가하는 정답 문제는 이 파일이 아니라 사용자나 하네스 개발자가 따로 만든다.",
+  "claims": [
+    {
+      "id": "{{claim ID}}",
+      "expected": {
+        "kind": "{{value 또는 condition}}",
+        "value": "{{kind가 value일 때 기대 값. condition이면 이 키를 지운다}}",
+        "check": "{{kind가 condition일 때 확인 방법. value면 이 키를 지운다}}"
+      },
+      "source": {
+        "operation": "{{이 값을 낼 근거의 operation}}",
+        "authority": "{{primary-source / controlled-replay / historical-reference / external-service / analyst-inference}}",
+        "confidence": "{{observed / derived / inferred}}",
+        "subject": { "id": "{{파일 도구(Read, Edit, Write) 근거일 때만 그 파일 경로. Bash, 웹 도구처럼 파일 대상이 없으면 subject 키를 지운다}}" },
+        "parameters": {},
+        "select": "{{근거 result 안에서 값을 가리키는 JSON Pointer. 결과 전체는 빈 문자열. 예: Bash 결과의 표준 출력은 /stdout}}"
+      }
+    }
+  ],
+
+  "_gate_doc": "과정 평가(gate)는 기본으로 넣지 않는다. 운영자나 하네스 개발자가 에이전트를 평가할 때만, 미리 정한 정답(첫 도구, 필수 순서)으로 다음 키를 추가한다: \"gate\": {\"expected_first_action\": \"Read\", \"required_action_subsequence\": [\"Read\", \"Edit\", \"Bash\"]}. 작업을 수행하는 LLM은 gate를 추가하지 않는다. 자기 행동을 스스로 예측해서 채점하는 것이 되기 때문이다. gate가 없어도 첫 행동, 반복 호출 수, 행동 순서는 최종 보고서의 process에 기록된다."
+}
