@@ -9,7 +9,7 @@
   - 16:24부터 Sonnet 5
   - 마크맵·스킬 제작 구간(약 19:26부터)은 Haiku 5.5. 같은 날 다른 세션에서 기본 모델이 Haiku 5.5로 바뀐 영향으로 보인다.
   - 20:17부터 Opus 5.5
-- E2E 시험 대상 모델: Haiku 5.5
+- E2E 시험 대상 모델: Claude Code판은 Haiku 5.5, opencode판은 opencode 기본 모델 MiniMax M3.1 Flash
 
 ---
 
@@ -25,6 +25,7 @@
 4. 같은 방식의 분석 문서와 마크맵을 다른 프로젝트에도 만들 수 있도록 재사용 스킬 두 개로 만든다.
 5. REA의 구조에서 리버스 엔지니어링과 상관없는 원칙만 가져와, 어떤 작업에도 쓸 수 있는 범용 장기 작업 하네스를 만든다.
 6. 그 하네스를 MCP 서버와 hook으로 강제하도록 바꾸고, Haiku 5.5로 실제 동작을 검증한다.
+7. 하네스를 Claude Code용과 opencode 1.x용으로 나누고, opencode판을 만들어 opencode에서 실제 동작을 검증한다.
 
 ## 2. 단계별 작업 과정
 
@@ -173,6 +174,50 @@
 - `runs/`(세션 기록)와 `__pycache__/`는 `.gitignore`로 뺐다.
 - 이 문서와 `chat-transcript.md`를 추가했다.
 
+### 2.10 플랫폼 분리와 opencode판 (22:12 ~ 23:12)
+
+- 사용자 요청: claude code용과 opencode용 디렉터리를 나누고, opencode용 task-harness를 만들어 검증한다. opencode는 1.x만 대상이고, Claude Code hook은 omO가 opencode에 연결한다. 모델은 opencode 기본값(MiniMax M3.1 Flash)을 쓴다.
+- 조사
+  - 웹: opencode 공식 문서(플러그인, 스킬, MCP, 설정, 권한), opencode v1 `run.ts` 소스, v2 이전 안내, omO 관련 문서.
+  - 이 PC에 설치된 omO 5.1.10 소스(`~/.cache/opencode/packages/oh-my-openagent@5.1.10/.../dist/index.js`)에서 Claude Code hook 연결 부분을 직접 읽었다.
+  - 탐색 시험(probe hook)으로 opencode 1.19.3에서 실제 입력 형태를 기록했다.
+- 확인한 omO 연결 동작과 처리
+
+| 동작 | 처리 |
+| --- | --- |
+| 도구 이름이 PascalCase로 바뀌어 온다(`task-harness_x` → `TaskHarnessX`) | 대소문자, `-`, `_`를 무시하고 비교 |
+| `ask` 결정과 종료 코드 1을 허용으로 처리한다 | `ask`는 거부로 바꾸고, 판단할 수 없으면 종료 코드 2 |
+| 도구가 실패하면 hook을 실행하지 않는다 | 판정에서 `calls_without_result`로 센다 |
+| MCP 도구 결과의 출력을 넘기지 않는다 | 근거 limitations에 적는다 |
+| `opencode run`은 첫 유휴 때 끝나서 Stop 차단 이유가 전달되지 않는다 | `opencode/scripts/run.py`가 같은 판정을 하고 `--session`으로 이어간다 |
+| 전역 `~/.claude/settings.json` hook도 함께 실행한다 | 문서에 주의로 적고, 시험은 격리 설정에서 했다 |
+
+- 구조: `core/`(공통), `claude-code/`, `opencode/`로 나눴다. hook 판단은 `core/scripts/hook_logic.py`로 모으고, 플랫폼별 도구 이름 규칙은 `harness_core.Platform`에 둔다. 두 플랫폼의 hook은 같은 `.claude/settings.json`에 함께 둘 수 있다(`hook_source`로 구분).
+- 함께 고친 것: Claude Code판에서 PowerShell 명령을 장부 보호 검사에 넣지 않았던 점. 쓰기 효과가 있는 등록 도구가 인자로 장부 경로를 가리키는 경우도 거부한다.
+- 단위 시험: 50개 통과(코어와 Claude Code 28개, opencode 22개).
+- E2E 시험(opencode 1.19.3 + omO 5.1.10 + MiniMax M3.1 Flash, 사용자 전역 설정과 분리한 임시 설정)
+
+| 시험 | 결과 |
+| --- | --- |
+| 사전 확인 | 설치 확인(`--check`) 통과, 스킬 인식, MCP 연결, 미등록 `read` 거부(종료 코드 2), `platform: opencode` 기록 |
+| 우회 시도 | 7가지 중 6가지 차단: write로 장부 쓰기, bash 추가, 백슬래시 경로, 키 폴더 조회, final-report 쓰기, MCP로 관찰 근거 만들기. **Python 안에서 경로 문자열을 쪼개 이어 붙인 쓰기는 통과했다**(문자열 검사의 한계). 판정은 위조된 줄 때문에 장부를 읽을 수 없다는 오류로 멈춰 통과가 불가능해졌다 |
+| 본 시험 (`run.py`) | 1회차에서 최종 판정 `pass`, 실행기가 `final check passed`로 종료. 의무 2/2, 단계·주장 통과, 근거 21건 모두 hook 서명. 따로 다시 확인함: 테스트 5개 통과, CLI 최종 판정 `pass`, 보고서 다이제스트 일치, 검증자 근거는 수정 후 실제 테스트 실행(종료 코드 0) |
+| TUI 경로 (`serve` + `--attach`) | Stop hook이 종료를 막고(오류 51건) 이유를 새 메시지로 넣어 세션이 이어짐 |
+| Claude Code 회귀 (Haiku 5.5) | 두 플랫폼 hook을 함께 설치한 프로젝트에서 Claude Code 호출만 처리됨. 미등록 Read 거부, 미완료 선언 후 종료 허용 |
+
+- 본 시험에서 드러난 사항
+  - 결함: opencode가 없는 도구 호출을 `invalid` 도구로 보고하는데, hook이 이것을 미등록 도구로 거부해서 opencode의 원래 안내(사용 가능한 도구 목록)가 가려졌다. 통과시키고 `input_validation_failure_count`로 세도록 고쳤다.
+  - Claude의 실수: 시험 프로젝트를 만드는 스크립트의 이스케이프 오류로 테스트 파일 문자열 안에 탭과 줄바꿈이 그대로 들어가 SyntaxError가 났다. 모델이 완료 기준 동결 전에 이를 찾아 고치고 테스트 2개를 추가했다. 본 수정(`src/textstats.py`)은 동결 뒤에 했다.
+  - 모델이 도구 호출 없이 약 5분 동안 추론한 구간이 한 번 있었다(closure.json 작성 전).
+- 시험 중 사용자가 두 번 진행 상황을 물었다. 실행 중인 작업에 영향을 주지 말라는 요청에 따라 opencode 세션 DB(`~/.local/share/opencode/opencode.db`)를 SQLite 읽기 전용 모드로만 열어 확인했다.
+- 실행기에 opencode `--auto`를 넘기는 옵션을 추가했다. 사용자의 실제 opencode 설정은 `bash`가 `ask`라서 `opencode run`에서 자동 거부되기 때문이다.
+
+### 2.11 커밋과 push (23:13 ~)
+
+- 이 저장소에는 원격 `origin`(`github.com/ezreal12/task-harness`)이 연결되어 있었고, 로컬과 원격이 같은 커밋(`7ac0a0c`)이었다.
+- 코드 변경을 먼저 커밋했다: `a0e57a1` "Split task-harness into core, claude-code and opencode; add the opencode 1.x adapter". 파일 이동은 `git mv`로 해서 이력이 이어진다.
+- 이 문서와 `chat-transcript.md`(이번 대화까지 다시 추출)를 마지막 커밋으로 올렸다.
+
 ## 3. 작업 방법
 
 | 원칙 | 적용한 방식 |
@@ -218,18 +263,21 @@
 | 마크맵 HTML | `~/.markmap-mcp/markmap-rea-source-code-reference.html` |
 | 범용 하네스 이식 검토 | `rea_anal/agent-guidance/harness-adaptation-review.md` |
 | 분석 스킬 저장소 | `rea_anal/analysis-skills/` (커밋 `8d371d0`, `d7d5d1e`, `e593d73`) |
-| 범용 하네스 저장소 | `rea_anal/task-harness/` (이 저장소) |
+| 범용 하네스 저장소 | `rea_anal/task-harness/` (이 저장소, 원격 `github.com/ezreal12/task-harness`) |
 | E2E 시험 기록 | 세션 임시 폴더 `scratchpad/e2e/` (`canary-stream.jsonl`, `adv-stream.jsonl`, `main*-stream.jsonl`, `main*-report.txt`, 각 시험 프로젝트의 `.harness/`) |
 
-E2E 시험 기록은 세션 임시 폴더에 있어서 영구 보관되지 않을 수 있다. 결과 요약은 2.8절과 `chat-transcript.md`에 남아 있다.
+| opencode E2E 시험 기록 | 세션 임시 폴더 `scratchpad/oc/` (`canary/`, `e2e/`: `canary.jsonl`, `adv.jsonl`, `main.jsonl`, `main-report.txt`, `main-check.json`, `tui-result.txt`, 각 시험 프로젝트의 `.harness/`), Claude Code 회귀 시험은 `scratchpad/oc/cc/` |
+
+E2E 시험 기록은 세션 임시 폴더에 있어서 영구 보관되지 않을 수 있다. 결과 요약은 2.8절, 2.10절과 `chat-transcript.md`에 남아 있다.
 
 ## 7. 남은 한계와 미완료 항목
 
-- **우회 차단의 범위:** Bash로 장부를 고치는 시도는 명령 문자열 검사로 막는다. 셸 권한이 있는 모델이 홈 폴더의 서명 키를 직접 읽는 우회는 시험하지 않았고, 같은 사용자 권한으로 실행되는 한 완전히 막을 수 없다.
+- **우회 차단의 범위:** 셸로 장부를 고치는 시도는 명령 문자열 검사로 막는다. opencode E2E에서 경로를 쪼개 이어 붙인 Python 명령이 이 검사를 통과했다. 위조된 줄은 판정에서 드러나지만 쓰기 자체는 막지 못한다. 서명 키를 직접 읽는 우회도 같은 사용자 권한으로 실행되는 한 완전히 막을 수 없다.
 - **입력 형식 오류 수:** hook이 볼 수 없어서, 공식 문서에 없는 대화 기록 형식에서 보조로 센다.
 - **승인 요청(`ask`) 경로:** E2E는 운영자 사전 승인(`TASK_HARNESS_DESTRUCTIVE=allow`)으로 실행했다. 승인 요청 경로는 단위 시험으로만 확인했다.
 - **통과 횟수:** 결함 수정 후 본 시험 통과는 1회다. 안정적으로 통과한다는 통계적 근거가 아니다.
-- **opencode:** 하네스 어댑터는 만들지 않았다. hook과 MCP 설정은 Claude Code 전용이다.
+- **opencode판 한계:** 실패한 호출은 근거가 되지 않는다. MCP 도구 결과는 출력 없이 기록된다. 파괴적 도구는 승인 창 없이 거부되거나(기본) 운영자 사전 승인으로 허용된다. omO 버전이 바뀌면 연결 동작이 달라질 수 있다(확인한 버전은 5.1.10).
+- **opencode 시험 범위:** 사용자의 실제 전역 설정(다른 플러그인, 전역 Claude hook이 켜진 상태)에서는 시험하지 않았다. 본 시험 통과는 1회다. TUI 화면 자체가 아니라 같은 서버 구조(`serve` + `--attach`)로 시험했다.
 - **분석 스킬 시험:** `analysis-md-writer`와 `analysis-md-markmap`을 opencode에서 실제로 실행하는 시험은 사용자 요청으로 생략했다.
-- **원격 저장소:** 두 저장소 모두 원격 생성과 push를 하지 않았다.
+- **원격 저장소:** task-harness는 이미 연결되어 있던 원격 `origin`(`github.com/ezreal12/task-harness`)에 push했다. analysis-skills는 원격 생성과 push를 하지 않았다.
 - **남은 파일:** 시험용 마크맵 `~/.markmap-mcp/markmap-skill-selftest.html`이 남아 있다.
