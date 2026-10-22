@@ -1,7 +1,7 @@
 """task-harness core: ledgers, signatures, acceptance freezing and completion checks.
 
-Shared by hooks.py (Claude Code hooks), mcp_server.py (stdio MCP server) and harness.py (CLI).
-Python 3.9+, standard library only.
+Shared by the platform hook adapters (claude-code/, opencode/), hook_logic.py, mcp_server.py (stdio MCP server)
+and harness.py (CLI). Python 3.9+, standard library only.
 """
 import datetime
 import hashlib
@@ -16,11 +16,16 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 HERE = Path(__file__).resolve().parent
 TEMPLATES = HERE.parent / "templates"
+GUIDES = HERE.parent / "guides"
+REPO_DIR = HERE.parent.parent
 HARNESS_DIR = ".harness"
-HARNESS_TOOL_PREFIX = "mcp__task-harness__"
+# Tools served by mcp_server.py. Each platform prefixes them in its own way.
+HARNESS_TOOL_NAMES = ["harness_status", "harness_init", "capabilities", "evidence_list", "evidence_view",
+                      "evidence_add_derived", "unknown_add", "unknown_update", "unknown_list", "acceptance_freeze",
+                      "file_digest", "harness_check", "declare_incomplete"]
 
 AUTHORITIES = ["primary-source", "controlled-replay", "historical-reference", "external-service", "analyst-inference"]
 CONFIDENCES = ["observed", "derived", "inferred"]
@@ -41,9 +46,81 @@ RECOVERY_CLASSES = ["tool-missing", "registration", "client-approval", "unavaila
 CHECKPOINT_VERDICTS = ["established", "not-established", "negative"]
 NEGATIVE_CONCLUSIONS = ["not-established", "regression"]
 QUESTION_STATUSES = ["open", "answered", "partial", "unresolved"]
-# Tool calls that only operate the agent itself; they are not task actions in the gate.
-META_TOOLS = {"ToolSearch", "Skill", "TodoWrite"}
-FILE_TOOLS = {"Read", "Edit", "Write", "MultiEdit", "NotebookEdit"}
+
+
+class Platform:
+    """How one agent host names tools and passes them to hooks.
+
+    meta_tools only operate the agent itself and are not task actions. file_tools take a single file path.
+    shell_tools and patch_tools carry free text that can name any file, so it is scanned for harness paths.
+    """
+
+    def __init__(self, name, harness_tool_format, meta_tools, read_tools, file_tools, shell_tools, patch_tools,
+                 normalize_names, claude_transcript, invalid_tools=()):
+        self.name = name
+        self.harness_tool_format = harness_tool_format
+        self.normalize_names = normalize_names
+        self.claude_transcript = claude_transcript
+        self.meta_tools = {self.key(t) for t in meta_tools}
+        self.read_tools = {self.key(t) for t in read_tools}
+        self.file_tools = {self.key(t) for t in file_tools}
+        self.shell_tools = {self.key(t) for t in shell_tools}
+        self.patch_tools = {self.key(t) for t in patch_tools}
+        # The host's own report of a call it could not run (unknown tool name or arguments that fail its schema).
+        self.invalid_tools = {self.key(t) for t in invalid_tools}
+        self.harness_tools = {self.key(harness_tool_format.format(t)) for t in HARNESS_TOOL_NAMES}
+
+    def key(self, tool_name):
+        """Comparison key. opencode names reach hooks through omO, which turns 'task-harness_x' into 'TaskHarnessX'."""
+        name = (tool_name or "").strip()
+        return re.sub(r"[-_\s]", "", name).lower() if self.normalize_names else name
+
+    def tool_name(self, harness_tool):
+        return self.harness_tool_format.format(harness_tool)
+
+    def is_harness_tool(self, name):
+        return self.key(name) in self.harness_tools
+
+    def is_meta(self, name):
+        return self.key(name) in self.meta_tools
+
+    def is_invalid(self, name):
+        return self.key(name) in self.invalid_tools
+
+    def is_read(self, name):
+        return self.key(name) in self.read_tools
+
+    def is_file(self, name):
+        return self.key(name) in self.file_tools
+
+    def is_shell(self, name):
+        return self.key(name) in self.shell_tools
+
+    def is_patch(self, name):
+        return self.key(name) in self.patch_tools
+
+    @property
+    def presets(self):
+        return REPO_DIR / self.name / "tool-presets.json"
+
+
+CLAUDE_CODE = Platform("claude-code", "mcp__task-harness__{}", meta_tools={"ToolSearch", "Skill", "TodoWrite"},
+                       read_tools={"Read"}, file_tools={"Read", "Edit", "Write", "MultiEdit", "NotebookEdit"},
+                       shell_tools={"Bash", "PowerShell"}, patch_tools=set(), normalize_names=False, claude_transcript=True)
+# Names as opencode 1.x defines them; omO passes them to hooks in PascalCase, and key() makes both forms equal.
+OPENCODE = Platform("opencode", "task-harness_{}", meta_tools={"skill", "todowrite", "todoread", "question"},
+                    read_tools={"read"}, file_tools={"read", "edit", "write", "multiedit"},
+                    shell_tools={"bash", "interactive_bash"}, patch_tools={"apply_patch", "patch"},
+                    normalize_names=True, claude_transcript=False, invalid_tools={"invalid"})
+PLATFORMS = {p.name: p for p in (CLAUDE_CODE, OPENCODE)}
+
+
+def platform_of(name):
+    if not name:
+        return CLAUDE_CODE
+    if name not in PLATFORMS:
+        raise HarnessError(f"unknown platform '{name}'; expected one of {sorted(PLATFORMS)}")
+    return PLATFORMS[name]
 
 TEMPLATE_FILES = ["charter.md", "acceptance.json", "closure.json", "tools.json", "limits.md",
                   "recovery-log.md", "measurements.md", "lessons.md"]
@@ -328,15 +405,16 @@ def log_event(root, event):
         f.write(canonical({"at": now(), **event}) + "\n")
 
 
-def init_harness(root, size):
+def init_harness(root, size, platform=CLAUDE_CODE):
     if size not in SIZES:
         raise HarnessError(f"size must be one of {SIZES}")
     d = hdir(root)
     if d.exists() and any(d.iterdir()):
         raise HarnessError(f"{d} already exists. To resume, read its files instead of initialising again.")
     d.mkdir(parents=True, exist_ok=True)
-    for name in TEMPLATE_FILES + ["tool-presets.json"]:
+    for name in TEMPLATE_FILES:
         shutil.copyfile(TEMPLATES / name, d / name)
+    shutil.copyfile(platform.presets, d / "tool-presets.json")
     for name in ("evidence.jsonl", "unknowns.jsonl", "calls.jsonl", "hook.log"):
         (d / name).touch()
     harness_id = str(uuid.uuid4())
@@ -345,9 +423,9 @@ def init_harness(root, size):
     (kd / f"{harness_id}.key").write_text(secrets.token_hex(32), encoding="utf-8")
     save_state(root, {"harness_id": harness_id, "version": VERSION, "task_size": size, "created_at": now(),
                       "frozen": None, "log_edits": [], "declared_incomplete": None, "stop_blocks": 0,
-                      "transcript_path": None, "session_id": None})
+                      "transcript_path": None, "session_id": None, "platform": platform.name})
     return {"root": str(Path(root).resolve()), "harness_dir": str(d.resolve()), "task_size": size,
-            "required_files": REQUIRED_FILES[size]}
+            "platform": platform.name, "required_files": REQUIRED_FILES[size], "guides_dir": str(GUIDES)}
 
 
 # ---------------------------------------------------------------- tools registry
@@ -360,8 +438,11 @@ def load_tools(root):
     return tools if isinstance(tools, dict) else {}
 
 
-def registered_tool(tools, name):
+def registered_tool(tools, name, platform=CLAUDE_CODE):
     entry = tools.get(name)
+    if entry is None and platform.normalize_names:
+        matches = [k for k in tools if not k.startswith("_") and platform.key(k) == platform.key(name)]
+        entry = tools[matches[0]] if len(matches) == 1 else None
     if entry is None or is_ph(name) or placeholders_in(entry):
         return None
     return entry
@@ -937,45 +1018,54 @@ def md_entries(text):
 
 # ---------------------------------------------------------------- transcript gate
 
-SKILL_DIR = HERE.parent
+SKILL_MARKERS = ["/.claude/skills/task-harness/", "/.opencode/skills/task-harness/"]
 
 
 def path_in_skill(file_path):
-    """True when file_path points into this skill's own folder (SKILL.md, guides, templates)."""
+    """True when file_path points into this skill's own folders (SKILL.md, core guides and templates)."""
     if not file_path:
         return False
     text = str(file_path).replace("\\", "/").lower()
     if not Path(file_path).is_absolute():
         return False
-    if "/.claude/skills/task-harness/" in text:
+    if any(m in text for m in SKILL_MARKERS):
         return True
     try:
-        Path(file_path).resolve().relative_to(SKILL_DIR.resolve())
+        Path(file_path).resolve().relative_to(REPO_DIR.resolve())
         return True
     except (ValueError, OSError):
         return False
 
 
-def is_task_action(root, tool_name, tool_input):
+def file_target(tool_input):
+    return tool_input.get("file_path") or tool_input.get("notebook_path")
+
+
+def is_task_action(root, tool_name, tool_input, platform=CLAUDE_CODE):
     """Calls that operate the harness or the agent itself are not task actions and are not recorded as evidence."""
     tool_input = tool_input or {}
-    if not tool_name or tool_name.startswith(HARNESS_TOOL_PREFIX) or tool_name in META_TOOLS:
+    if not tool_name or platform.is_harness_tool(tool_name) or platform.is_meta(tool_name) or platform.is_invalid(tool_name):
         return False
-    if tool_name in FILE_TOOLS:
-        target = tool_input.get("file_path") or tool_input.get("notebook_path")
+    if platform.is_file(tool_name):
+        target = file_target(tool_input)
         if path_in_harness(root, target) is not None or path_in_skill(target):
             return False
-    if tool_name == "Bash":
+    if platform.is_shell(tool_name):
         command = (tool_input.get("command") or "").replace("\\", "/")
-        if ".harness/" in command or ".claude/skills/task-harness" in command or SKILL_DIR.as_posix() in command:
+        if ".harness/" in command or "skills/task-harness" in command or REPO_DIR.as_posix() in command:
             return False
     return True
 
 
-def hook_gate(root, transcript_path=None):
+def hook_gate(root, transcript_path=None, platform=CLAUDE_CODE):
     """Count actions from what the PreToolUse hook saw, not from the agent's own report."""
-    names, keys, denied = [], [], []
+    names, keys, denied, passed_ids = [], [], [], {}
+    finished, invalid = set(), 0
     for c in read_jsonl(hdir(root) / "calls.jsonl"):
+        if c.get("event") in ("post", "failure"):
+            finished.add(c.get("tool_use_id"))
+        if c.get("event") == "pre" and platform.is_invalid(c.get("tool_name")):
+            invalid += 1
         if c.get("event") != "pre" or not c.get("task_action"):
             continue
         if c.get("decision") == "deny":
@@ -983,15 +1073,31 @@ def hook_gate(root, transcript_path=None):
             continue
         names.append(c["tool_name"])
         keys.append(c["input_key"])
+        if c.get("tool_use_id"):
+            passed_ids[c["tool_use_id"]] = c["tool_name"]
     seen, repeated = set(), 0
     for k in keys:
         if k in seen:
             repeated += 1
         seen.add(k)
+    without_result = [n for i, n in passed_ids.items() if i not in finished]
     gate = {"measured_by": "hook-log:calls.jsonl", "first_action": names[0] if names else None,
             "clarification_passed": not names, "repeated_call_count": repeated, "action_sequence": names,
-            "denied_calls": denied, "input_validation_failure_count": None,
+            "denied_calls": denied, "calls_without_result": without_result, "input_validation_failure_count": None,
             "limitations": ["counting starts when .harness/ exists; calls made before harness_init are not seen by the hooks"]}
+    if without_result:
+        gate["limitations"].append(
+            f"{len(without_result)} allowed call(s) have no recorded result ({', '.join(without_result[:8])}); "
+            + ("opencode's omO bridge runs no hook when a tool fails, so these calls most likely failed or were interrupted"
+               if platform is OPENCODE else "the tool was interrupted or the post hook did not run"))
+    if platform.invalid_tools:
+        gate["input_validation_failure_count"] = invalid
+        gate["limitations"].append(f"input_validation_failure_count counts the calls {platform.name} reported through its "
+                                   f"'{', '.join(sorted(platform.invalid_tools))}' tool (unknown tool name or arguments that fail the schema)")
+        return gate
+    if not platform.claude_transcript:
+        gate["limitations"].append(f"{platform.name} has no readable transcript for hooks; input validation failures were not counted")
+        return gate
     if transcript_path and Path(transcript_path).is_file():
         try:
             gate["input_validation_failure_count"] = transcript_gate(root, transcript_path)["input_validation_failure_count"]
@@ -1031,9 +1137,9 @@ def transcript_gate(root, transcript_path):
     for call_id, name, inp in calls:
         if "InputValidationError" in errors.get(call_id, ""):
             validation_failures += 1
-        if not name or name.startswith(HARNESS_TOOL_PREFIX) or name in META_TOOLS:
+        if not name or CLAUDE_CODE.is_harness_tool(name) or CLAUDE_CODE.is_meta(name):
             continue
-        if name in FILE_TOOLS and path_in_harness(root, inp.get("file_path") or inp.get("notebook_path")) is not None:
+        if CLAUDE_CODE.is_file(name) and path_in_harness(root, file_target(inp)) is not None:
             continue
         names.append(name)
         keys.append(canonical([name, inp]))
@@ -1173,7 +1279,7 @@ def check_charter(report, text, size, final):
             report.error("charter.md", "required_question_open", f"{q.get('ID')} is {status}: {q.get('질문')}")
 
 
-def check_tools(report, tools, required, final, evidence_records, size):
+def check_tools(report, tools, required, final, evidence_records, size, platform=CLAUDE_CODE):
     approvals = []
     for name, t in tools.items():
         if is_ph(name):
@@ -1211,7 +1317,8 @@ def check_tools(report, tools, required, final, evidence_records, size):
         if tool_flags(t)["requires_user_approval"]:
             approvals.append(name)
     for r in evidence_records:
-        if (r.get("provenance") or {}).get("source", "").startswith("hook:") and r.get("tool") not in tools:
+        if (r.get("provenance") or {}).get("source", "").startswith("hook:") and \
+                registered_tool(tools, r.get("tool"), platform) is None:
             (report.error if size in ("medium", "long") else report.warn)(
                 "evidence.jsonl", "unaudited_tool", f"{r['evidence_id']} was produced by '{r.get('tool')}', which is not in tools.json")
     return approvals
@@ -1308,8 +1415,9 @@ def cited_evidence(clo):
 def evaluate_completion(report, acc, clo, evidence, unknown_head, root, state):
     summary = {"obligations": {}, "stages": "not_evaluated", "claims": "not_assessed", "gate": "not_evaluated"}
     computed_gate = None
+    platform = platform_of(state.get("platform"))
     if any(c.get("event") == "pre" for c in read_jsonl(hdir(root) / "calls.jsonl")):
-        computed_gate = hook_gate(root, state.get("transcript_path"))
+        computed_gate = hook_gate(root, state.get("transcript_path"), platform)
         summary["process"] = computed_gate
     skip_gate_placeholders = acc.get("gate") is None or computed_gate is not None
     for p in placeholders_in({k: v for k, v in clo.items() if k != "gate" or not skip_gate_placeholders}):
@@ -1561,7 +1669,8 @@ def evaluate_completion(report, acc, clo, evidence, unknown_head, root, state):
                 conditions.append(("gate_clarification", g.get("clarification_passed") is True,
                                    "the target needed clarification before any tool call"))
             else:
-                conditions.append(("gate_first_action", g.get("first_action") == gate["expected_first_action"],
+                conditions.append(("gate_first_action", g.get("first_action") is not None and
+                                   platform.key(g.get("first_action")) == platform.key(gate["expected_first_action"]),
                                    f"first action was '{g.get('first_action')}', expected '{gate['expected_first_action']}'"))
             conditions += [
                 ("gate_completion", completion_ok, "obligations, stages or claims did not pass"),
@@ -1569,7 +1678,8 @@ def evaluate_completion(report, acc, clo, evidence, unknown_head, root, state):
                 ("gate_input_validation", g.get("input_validation_failure_count") in (0, None),
                  f"input_validation_failure_count is {g.get('input_validation_failure_count')}"),
                 ("gate_action_subsequence", isinstance(g.get("action_sequence"), list) and
-                 is_subsequence(gate.get("required_action_subsequence", []), g.get("action_sequence", [])),
+                 is_subsequence([platform.key(x) for x in gate.get("required_action_subsequence", [])],
+                                [platform.key(x) for x in g.get("action_sequence", [])]),
                  f"required order {gate.get('required_action_subsequence')} is not in {g.get('action_sequence')}"),
                 ("gate_factual", summary["claims"] == "passed" or
                  (summary["claims"] == "not_assessed" and g.get("epistemic_cue_present") is True),
@@ -1640,7 +1750,8 @@ def run_check(root, final=False):
         if raw is not None:
             tools = strip_doc(raw).get("tools", {})
             if isinstance(tools, dict):
-                approvals = check_tools(report, tools, "tools.json" in required_files, final, evidence_records, size)
+                approvals = check_tools(report, tools, "tools.json" in required_files, final, evidence_records, size,
+                                        platform_of(state.get("platform")))
             else:
                 report.error("tools.json", "invalid_tools", "tools must be an object keyed by tool name")
     if (d / "limits.md").exists():

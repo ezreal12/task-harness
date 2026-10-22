@@ -10,7 +10,8 @@ REA에서는 MCP 서버가 도구를 직접 실행하고 그 출력으로 근거
 2. 호출이 끝나면 hook이 실제 입력(`tool_input`)과 출력(`tool_response`)으로 근거 레코드를 만들고, 작업 폴더 밖에 있는 키로 서명해서 `.harness/evidence.jsonl`에 추가한다.
 3. hook이 "task-harness recorded this call as evidence ev_..."라고 알려준다. 그 ID를 결론, 질문 체크리스트, closure.json에 쓴다.
 
-실패한 호출도 `PostToolUseFailure` hook이 근거로 남긴다(`result.error`, limitations에 "the tool call failed"). 실패도 결과다.
+Claude Code에서는 실패한 호출도 `PostToolUseFailure` hook이 근거로 남긴다(`result.error`, limitations에 "the tool call failed"). 실패도 결과다.
+opencode에서는 도구가 실패하면 omO가 hook을 실행하지 않아서 실패한 호출은 근거가 되지 않는다. 판정의 `process.calls_without_result`에 "허용됐지만 결과가 기록되지 않은 호출"로 세어진다. 실패 내용이 결론에 필요하면, 원인을 고친 뒤 다시 실행해서 성공한 결과를 근거로 쓰거나 `recovery-log.md`에 적는다.
 
 근거 레코드의 주요 필드:
 
@@ -23,7 +24,7 @@ REA에서는 MCP 서버가 도구를 직접 실행하고 그 출력으로 근거
 | `authority` | `tools.json`의 `evidence_authority` |
 | `coverage` | `enumerates: true` 도구면 `unknown` |
 | `untrusted_content` | `tools.json`의 `returns_external_content` |
-| `provenance` | `hook:PostToolUse` 등, 세션 ID, tool_use_id |
+| `provenance` | `hook:PostToolUse` 등, 플랫폼, 세션 ID, tool_use_id |
 | `mac` | 서명. 직접 추가하거나 고친 줄은 판정에서 `evidence_unauthenticated` 오류 |
 
 **관찰 근거를 직접 만들 수는 없다.** `evidence.jsonl`을 Edit/Write/Bash로 고치려 하면 PreToolUse hook이 거부한다. 다른 경로로 줄을 넣어도 서명이 없어서 판정에서 걸린다.

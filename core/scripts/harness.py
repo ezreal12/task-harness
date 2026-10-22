@@ -34,7 +34,7 @@ def root_of(args):
 
 
 def cmd_init(a):
-    out(core.init_harness(a.root, a.size))
+    out(core.init_harness(a.root, a.size, core.platform_of(a.platform)))
 
 
 def cmd_status(a):
@@ -130,6 +130,8 @@ def build_parser():
 
     p = sub.add_parser("init", parents=[common])
     p.add_argument("--size", choices=core.SIZES, required=True)
+    p.add_argument("--platform", choices=sorted(core.PLATFORMS), default="claude-code",
+                   help="host whose tool names and tool presets the harness uses")
     p.set_defaults(func=cmd_init)
     sub.add_parser("status", parents=[common]).set_defaults(func=cmd_status)
     sub.add_parser("capabilities", parents=[common]).set_defaults(func=cmd_capabilities)

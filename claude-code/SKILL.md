@@ -10,11 +10,13 @@ REA에서는 MCP 서버가 규칙을 강제했다. 이 하네스는 같은 역�
 
 | 부분 | 하는 일 |
 | --- | --- |
-| hook (`scripts/hooks.py`) | PreToolUse: 등록되지 않은 도구와 하네스 기록 파일 직접 수정을 거부하고 모든 호출을 기록한다. PostToolUse / PostToolUseFailure: 실제 입력과 출력을 서명된 관찰 근거로 기록하고 그 ID를 알려준다. Stop: 최종 판정이 통과하기 전에는 종료를 막는다 |
-| MCP 서버 `task-harness` (`scripts/mcp_server.py`) | 장부 조회, 파생 근거 기록, unknown 관리, 완료 기준 동결, 판정, 미완료 선언 |
-| 이 문서와 양식 | 작업 절차, 고정 규칙, LLM이 채우는 양식(`templates/`), 작성 가이드(`guides/`) |
+| hook (`claude-code/scripts/hooks.py`) | PreToolUse: 등록되지 않은 도구와 하네스 기록 파일 직접 수정을 거부하고 모든 호출을 기록한다. PostToolUse / PostToolUseFailure: 실제 입력과 출력을 서명된 관찰 근거로 기록하고 그 ID를 알려준다. Stop: 최종 판정이 통과하기 전에는 종료를 막는다 |
+| MCP 서버 `task-harness` (`core/scripts/mcp_server.py`) | 장부 조회, 파생 근거 기록, unknown 관리, 완료 기준 동결, 판정, 미완료 선언 |
+| 이 문서와 양식 | 작업 절차, 고정 규칙, LLM이 채우는 양식(`core/templates/`), 작성 가이드(`core/guides/`) |
 
-설치: `python scripts/install_claude.py --project <프로젝트>`가 프로젝트의 `.claude/settings.json`에 hook을, `.mcp.json`에 MCP 서버를 등록한다. 시험: `python -m unittest discover -s tests`.
+설치: 저장소 루트에서 `python claude-code/scripts/install.py --project <프로젝트> --link-skill`. 프로젝트의 `.claude/settings.json`에 hook을, `.mcp.json`에 MCP 서버를 등록하고, `.claude/skills/task-harness`를 이 폴더에 연결한다. 시험: 저장소 루트에서 `python -m unittest discover -s tests`.
+
+가이드 파일은 저장소의 `core/guides/`에 있다. 이 문서에서 `<guides_dir>/charter.md`처럼 적은 경로의 `<guides_dir>`는 `harness_status` 결과의 `guides_dir` 값(절대 경로)이다.
 
 ## 작업 절차
 
@@ -30,13 +32,13 @@ MCP 도구 이름은 Claude Code에서 `mcp__task-harness__<이름>`이다.
 
 1. 대상이 모호하면 아무 도구도 쓰기 전에 사용자에게 묻는다.
 2. `harness_init(size)`. size는 small(한 번의 대화) / medium(여러 단계, 여러 도구) / long(여러 세션).
-3. `.harness/charter.md`를 채운다(`guides/charter.md`). 크기별 필수 절: small 1·3절, medium 1·3·5·7절, long 1~9·11절.
-4. 쓸 도구를 `.harness/tools.json`에 등록한다(`guides/tools.md`). `.harness/tool-presets.json`에 Claude Code 기본 도구의 예시가 있으니, 필요한 것만 복사해서 이번 작업에 맞게 고친다. **등록하지 않은 도구는 hook이 거부한다.**
+3. `.harness/charter.md`를 채운다(`<guides_dir>/charter.md`). 크기별 필수 절: small 1·3절, medium 1·3·5·7절, long 1~9·11절.
+4. 쓸 도구를 `.harness/tools.json`에 등록한다(`<guides_dir>/tools.md`). `.harness/tool-presets.json`에 Claude Code 기본 도구의 예시가 있으니, 필요한 것만 복사해서 이번 작업에 맞게 고친다. **등록하지 않은 도구는 hook이 거부한다.**
 5. `capabilities`로 등록한 도구를 지금 쓸 수 있는지 확인한다.
 
 ### 2. 완료 기준 (실행 전)
 
-1. `.harness/acceptance.json`을 채운다(`guides/acceptance.md`). 결과를 모르는 상태에서 쓴다.
+1. `.harness/acceptance.json`을 채운다(`<guides_dir>/acceptance.md`). 결과를 모르는 상태에서 쓴다.
 2. 사용자에게 보여주고 승인을 받는다. 사용자가 없으면 별도 에이전트에게 검토를 맡긴다.
 3. `acceptance_freeze(approved_by="user")` 또는 `"agent:<이름>"`. 스스로 승인했다면 `"self"`라고 정직하게 적는다(경고로 남는다).
 4. 동결 후 기준을 바꿔야 하면 파일을 고친 뒤 `acceptance_freeze(approved_by=..., revise=true, reason="...")`.
@@ -47,17 +49,17 @@ MCP 도구 이름은 Claude Code에서 `mcp__task-harness__<이름>`이다.
 2. 큰 결과를 다시 봐야 하면 같은 호출을 반복하지 말고 `evidence_view(evidence_id, pointer, offset, length)`로 필요한 부분만 읽는다.
 3. 근거들을 비교하거나 계산한 결과는 `evidence_add_derived(operation, result, confidence="derived", links=[...])`로 남긴다. 추론은 `confidence="inferred"`.
 4. 답을 모르는 질문은 `unknown_add`로 기록하고, 바뀌면 `unknown_update(unknown_id, expected_revision=<현재 리비전>, ...)`로 갱신한다.
-5. 실패하면 같은 호출을 다시 보내기 전에 `.harness/recovery-log.md`에 항목을 추가한다(`guides/recovery.md`).
+5. 실패하면 같은 호출을 다시 보내기 전에 `.harness/recovery-log.md`에 항목을 추가한다(`<guides_dir>/recovery.md`).
 6. 중간에 `harness_check()`로 오류를 확인하고 고친다.
 
 ### 4. 측정과 교훈
 
-- 비교·비용 측정은 `.harness/measurements.md`(`guides/measurement.md`).
-- 근거가 있는 교훈과 영역 지식은 `.harness/lessons.md`(`guides/lessons.md`).
+- 비교·비용 측정은 `.harness/measurements.md`(`<guides_dir>/measurement.md`).
+- 근거가 있는 교훈과 영역 지식은 `.harness/lessons.md`(`<guides_dir>/lessons.md`).
 
 ### 5. 종료
 
-1. `.harness/closure.json`을 채운다(`guides/acceptance.md`). 산출물 다이제스트는 `file_digest`로 구한다. 검증자의 결과 근거는 검증 명령을 실제로 실행했을 때 hook이 기록한 ID여야 한다.
+1. `.harness/closure.json`을 채운다(`<guides_dir>/acceptance.md`). 산출물 다이제스트는 `file_digest`로 구한다. 검증자의 결과 근거는 검증 명령을 실제로 실행했을 때 hook이 기록한 ID여야 한다.
 2. `charter.md` 3절의 질문 상태를 `answered` / `partial` / `unresolved`로 바꾸고 11절 결론 장부를 정리한다.
 3. `harness_check(final=true)`. `status`가 `pass`일 때만 완료라고 보고한다.
 4. 통과하지 못하면 Stop hook이 종료를 막고 남은 오류를 알려준다. 고칠 수 없으면 `declare_incomplete(reason)`을 호출하고 미완료라고 보고한다.
@@ -129,13 +131,13 @@ MCP 도구 이름은 Claude Code에서 `mcp__task-harness__<이름>`이다.
 
 | 가이드 | 읽을 때 |
 | --- | --- |
-| `guides/charter.md` | 착수서를 채울 때 |
-| `guides/tools.md` | 도구를 등록할 때, 제한 값을 정할 때 |
-| `guides/acceptance.md` | 완료 기준과 완료 결과를 채울 때 |
-| `guides/evidence.md` | 근거와 unknown을 다룰 때 |
-| `guides/recovery.md` | 실패나 시간 초과를 겪었을 때 |
-| `guides/measurement.md` | 비용을 측정하거나 비교할 때 |
-| `guides/lessons.md` | 교훈이나 영역 지식을 기록할 때 |
+| `<guides_dir>/charter.md` | 착수서를 채울 때 |
+| `<guides_dir>/tools.md` | 도구를 등록할 때, 제한 값을 정할 때 |
+| `<guides_dir>/acceptance.md` | 완료 기준과 완료 결과를 채울 때 |
+| `<guides_dir>/evidence.md` | 근거와 unknown을 다룰 때 |
+| `<guides_dir>/recovery.md` | 실패나 시간 초과를 겪었을 때 |
+| `<guides_dir>/measurement.md` | 비용을 측정하거나 비교할 때 |
+| `<guides_dir>/lessons.md` | 교훈이나 영역 지식을 기록할 때 |
 
 ## 운영자 설정
 

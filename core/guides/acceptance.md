@@ -80,9 +80,10 @@
 }
 ```
 
-- `source.operation`은 근거를 만든 도구 이름이다(`Bash`, `Read`, `Edit` 등). hook이 기록하는 근거의 operation은 도구 이름과 같다.
+- `source.operation`은 근거를 만든 도구 이름이다(`Bash`, `Read`, `Edit` 등). hook이 기록하는 근거의 operation은 hook이 받은 도구 이름과 같다. opencode에서도 omO가 이름을 바꿔 넘기므로 `Bash`, `Read`처럼 첫 글자가 대문자다.
 - `select`는 근거 `result` 안의 값을 가리키는 JSON Pointer다. 결과 전체는 빈 문자열 `""`이다. `"/"`는 이름이 빈 키를 가리키므로 쓰지 않는다(동결이 거부된다).
 - Claude Code 도구 결과의 모양: Bash는 `{"stdout", "stderr", "interrupted", ...}`이고 **종료 코드가 없다.** 종료 코드가 필요하면 명령 끝에 `; echo "exit=$?"`를 붙이고 `/stdout`을 선택한다. Read는 `{"type", "file": {"content", ...}}`, Edit은 `{"filePath", "oldString", "newString", ...}`이다.
+- opencode 도구 결과의 모양: 모든 도구가 `{"title", "output", "metadata"}`이다. bash의 출력은 `/output`, 종료 코드는 `/metadata/exit`이다. read의 `/output`은 `<path>`, `<content>` 태그와 줄 번호가 붙은 텍스트다. MCP 도구는 omO가 출력을 넘기지 않아서 `{"title"}`만 남는다.
 - `source.subject`는 파일 도구(Read, Edit, Write) 근거일 때만 쓴다. Bash나 웹 도구의 근거에는 파일 대상이 없으므로 subject 키를 지운다.
 - `kind: value`면 선택된 값이 `expected.value`와 같아야 하고, closure.json에 적은 값도 같아야 한다.
 - `kind: condition`이면 선택이 성공하고 근거의 출처 조건이 맞으면 된다. 조건이 실제로 만족되는지는 선택된 결과를 보고 사용자나 별도 에이전트가 확인한다(`condition_needs_review` 경고에 선택된 결과의 끝부분이 함께 나온다).
@@ -134,7 +135,7 @@ acceptance_freeze(approved_by="user", revise=true, reason="재고 0 대신 재�
 - `stage_results`: acceptance.json의 단계·체크마다 한 줄씩. status는 pass / fail / unknown / unsupported / truncated / skipped 중 하나이고, 근거 ID가 있어야 한다. 막힌 체크는 `capability_issue`와 `next_action`에 원인과 다음 행동을 적는다.
 - `fail_closed_review`: acceptance.json의 fail_closed_extra 문장마다 한 줄씩.
 - `claims`: 주장 ID, 값, 근거 ID, 확실도, 출처 등급.
-- `gate`: `epistemic_cue_present`만 적는다(최종 보고에서 관찰·추측·모름을 구분했는지). 첫 행동, 반복 호출 수, 행동 순서는 PreToolUse hook이 기록한 `calls.jsonl`에서 판정이 직접 센다. 하네스 도구 호출과 `.harness/` 양식 편집은 행동으로 세지 않는다. 입력 형식 오류는 hook이 볼 수 없어서, 대화 기록이 있을 때만 보조로 세고 그 한계를 경고로 표시한다.
+- `gate`: `epistemic_cue_present`만 적는다(최종 보고에서 관찰·추측·모름을 구분했는지). 첫 행동, 반복 호출 수, 행동 순서는 PreToolUse hook이 기록한 `calls.jsonl`에서 판정이 직접 센다. 하네스 도구 호출과 `.harness/` 양식 편집은 행동으로 세지 않는다. 입력 형식 오류는 Claude Code에서는 hook이 볼 수 없어서, 대화 기록이 있을 때만 보조로 세고 그 한계를 경고로 표시한다. opencode에서는 opencode가 `invalid` 도구 호출로 보고한 횟수를 센다.
 
 ## 자주 하는 실수
 

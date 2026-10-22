@@ -1,4 +1,4 @@
-"""task-harness self-tests: hooks run as real processes, the MCP server over stdio.
+"""task-harness self-tests for the core and the Claude Code adapter: hooks run as real processes, the MCP server over stdio.
 
   python -m unittest discover -s tests -v      (from the task-harness folder)
 """
@@ -11,11 +11,13 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SCRIPTS = HERE.parent / "scripts"
+REPO = HERE.parent
+SCRIPTS = REPO / "core" / "scripts"
+HOOKS = REPO / "claude-code" / "scripts" / "hooks.py"
 sys.path.insert(0, str(SCRIPTS))
 import harness_core as core  # noqa: E402
 
-PRESETS = json.loads((HERE.parent / "templates" / "tool-presets.json").read_text(encoding="utf-8"))
+PRESETS = json.loads((REPO / "claude-code" / "tool-presets.json").read_text(encoding="utf-8"))
 
 
 def entry(name):
@@ -45,7 +47,7 @@ class HarnessCase(unittest.TestCase):
     def hook(self, mode, payload, extra_env=None):
         env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.root), "TASK_HARNESS_KEY_DIR": str(self.keys), **(extra_env or {})}
         payload = {"session_id": "s1", "cwd": str(self.root), "transcript_path": None, **payload}
-        p = subprocess.run([sys.executable, str(SCRIPTS / "hooks.py"), mode], input=json.dumps(payload).encode("utf-8"),
+        p = subprocess.run([sys.executable, str(HOOKS), mode], input=json.dumps(payload).encode("utf-8"),
                            capture_output=True, env=env)
         out = p.stdout.decode("utf-8").strip()
         return p.returncode, (json.loads(out) if out else None), p.stderr.decode("utf-8")
@@ -83,8 +85,13 @@ class PreToolUseTests(HarnessCase):
         _, out, _ = self.pre("Bash", {"command": "echo x >> .harness/evidence.jsonl"}, extra_env={"TASK_HARNESS_DESTRUCTIVE": "allow"})
         self.assertEqual(self.decision(out), "deny")
 
+    def test_powershell_touching_ledger_with_backslashes_is_denied(self):
+        self.register("Bash")
+        _, out, _ = self.pre("PowerShell", {"command": "Add-Content .harness\\evidence.jsonl 'x'"})
+        self.assertEqual(self.decision(out), "deny")
+
     def test_skill_documents_are_readable_before_any_registration(self):
-        _, out, _ = self.pre("Read", {"file_path": str(core.SKILL_DIR / "guides" / "tools.md")})
+        _, out, _ = self.pre("Read", {"file_path": str(core.GUIDES / "tools.md")})
         self.assertIsNone(out)
 
     def test_template_edits_and_harness_tools_pass(self):
@@ -311,7 +318,7 @@ class E2ERegressionTests(HarnessCase):
     def test_denied_and_skill_doc_calls_are_not_actions(self):
         self.pre("Bash", {"command": "ls"})
         self.register("Read")
-        self.pre("Read", {"file_path": str(core.SKILL_DIR / "guides" / "acceptance.md")})
+        self.pre("Read", {"file_path": str(core.GUIDES / "acceptance.md")})
         self.pre("Read", {"file_path": str(self.root / "src" / "calc.py")})
         gate = core.hook_gate(self.root)
         self.assertEqual((gate["first_action"], gate["action_sequence"], gate["denied_calls"]), ("Read", ["Read"], ["Bash"]))

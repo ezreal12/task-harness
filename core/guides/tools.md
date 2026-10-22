@@ -4,10 +4,16 @@
 
 ## 도구 등록
 
-도구를 처음 쓰기 전에 `.harness/tools.json`의 `tools`에 등록한다. 도구 이름은 Claude Code에서 쓰는 이름과 정확히 같아야 한다(`Read`, `Bash`, MCP 도구는 `mcp__<서버>__<도구>`).
-**등록하지 않은 도구는 PreToolUse hook이 거부한다.** 하네스 MCP 도구(`mcp__task-harness__*`), `.harness/` 파일 읽기, `.harness/` 양식 편집은 등록 없이 쓸 수 있다.
+도구를 처음 쓰기 전에 `.harness/tools.json`의 `tools`에 등록한다. 도구 이름은 플랫폼마다 다르다.
 
-`.harness/tool-presets.json`에 Claude Code 기본 도구(Read, Grep, Glob, Edit, Write, Bash, WebFetch, WebSearch)의 예시가 있다. 이번 작업에서 쓸 것만 복사하고, 이번 작업에서 실제로 하는 일에 맞게 값을 다시 판단한다. 예를 들어 Bash로 테스트만 돌린다는 것을 확신하면 `affectsSharedState`를 false로 바꿀 수 있지만, 확신이 없으면 `"unknown"`으로 둔다.
+| 플랫폼 | 등록할 이름 | 이름 비교 |
+| --- | --- | --- |
+| Claude Code | `Read`, `Bash`, MCP 도구는 `mcp__<서버>__<도구>` | 정확히 같아야 한다 |
+| opencode 1.x | `read`, `bash`, MCP 도구는 `<서버>_<도구>` | 대소문자, `-`, `_`, 공백을 무시한다. omO가 hook에 `Bash`, `TaskHarnessHarnessStatus`처럼 바꾼 이름을 넘기기 때문이다 |
+
+**등록하지 않은 도구는 PreToolUse hook이 거부한다.** 하네스 MCP 도구, `.harness/` 파일 읽기, `.harness/` 양식 편집은 등록 없이 쓸 수 있다.
+
+`.harness/tool-presets.json`에 그 플랫폼 기본 도구의 예시가 있다(Claude Code: Read, Grep, Glob, Edit, Write, Bash, WebFetch, WebSearch / opencode: read, grep, glob, list, edit, write, bash, webfetch, task). 이번 작업에서 쓸 것만 복사하고, 이번 작업에서 실제로 하는 일에 맞게 값을 다시 판단한다. 예를 들어 셸로 테스트만 돌린다는 것을 확신하면 `affectsSharedState`를 false로 바꿀 수 있지만, 확신이 없으면 `"unknown"`으로 둔다.
 
 ### 이 하네스에서 추가된 필드
 
@@ -46,7 +52,9 @@
 - 사용자 승인 필요 = 파괴적
 
 REA처럼 이 판단은 플래그에서만 계산된다. 도구 이름에 "read"가 들어 있다고 읽기 전용으로 보지 않는다.
-파괴적인 도구를 호출하면 PreToolUse hook이 사용자 승인을 요구한다(`ask`). 운영자가 `TASK_HARNESS_DESTRUCTIVE=allow`로 미리 승인한 환경에서는 승인 없이 진행되지만, 그때도 실제로 삭제·전송·push를 하기 전에는 그 행동을 사용자에게 알린다.
+파괴적인 도구를 호출하면 PreToolUse hook이 사용자 승인을 요구한다(`ask`). opencode에서는 omO가 승인 창을 띄우지 못하므로 같은 경우를 거부한다. 운영자가 `TASK_HARNESS_DESTRUCTIVE=allow`(opencode는 설치 옵션 `--destructive allow`)로 미리 승인한 환경에서는 승인 없이 진행되지만, 그때도 실제로 삭제·전송·push를 하기 전에는 그 행동을 사용자에게 알린다.
+
+쓰기 효과가 있는 도구(읽기 전용이 아닌 도구)의 인자에 `.harness/evidence.jsonl` 같은 하네스 기록 파일 경로가 들어 있으면, 등록된 도구라도 hook이 거부한다.
 
 ### domain_effects
 

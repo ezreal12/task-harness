@@ -1,5 +1,5 @@
 {
-  "_doc": "도구 등록부. 작업에 쓸 도구는 처음 쓰기 전에 여기 등록한다. 등록되지 않은 도구는 PreToolUse hook이 거부한다. Claude Code 기본 도구의 등록 예시는 .harness/tool-presets.json에 있다. 필요한 항목을 복사해 이 파일의 tools에 넣고, 이번 작업에 맞게 값을 고친다. 작성 방법: guides/tools.md",
+  "_doc": "도구 등록부. 작업에 쓸 도구는 처음 쓰기 전에 여기 등록한다. 등록되지 않은 도구는 PreToolUse hook이 거부한다. 플랫폼(Claude Code 또는 opencode) 기본 도구의 등록 예시는 .harness/tool-presets.json에 있다. 필요한 항목을 복사해 이 파일의 tools에 넣고, 이번 작업에 맞게 값을 고친다. 작성 방법: guides/tools.md",
   "_source": "REA src/contracts/toolEffects.ts (ToolEffects, annotationsFromEffects, TARGET_CONTENT_FREE_TOOLS, toolContractMetadata), src/application/CapabilityInventory.ts와 toolOutputSchemaPrimitives.ts (available / reason / remediation / client_requirements), src/application/binary/AnalysisSnapshotCache.ts (isSnapshotCacheable). 제거: REA 도구 212개 레코드, mutatesDevice(Android 기기 전용 → 필요하면 domain_effects로). 추가: affectsSharedState, evidence_authority, enumerates, requires_executables, requires_env.",
 
   "_effects_doc": {
@@ -22,7 +22,7 @@
   "_cache_doc": "cacheable을 true로 하려면 stateful이 false이고 mutatesTarget / writesFilesystem / mayDiscardData / executesForeignCode / affectsSharedState가 모두 false여야 한다.",
 
   "tools": {
-    "{{도구 이름. Claude Code 도구 이름과 정확히 같게. MCP 도구는 mcp__<서버>__<도구>}}": {
+    "{{도구 이름. Claude Code는 정확히 같게(MCP 도구는 mcp__<서버>__<도구>). opencode는 opencode 이름(MCP 도구는 <서버>_<도구>)}}": {
       "effects": {
         "mutatesTarget": "{{true / false / unknown}}",
         "mutatesSession": "{{true / false / unknown}}",

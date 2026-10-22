@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """task-harness MCP server (stdio, newline-delimited JSON-RPC 2.0, standard library only).
 
-  python mcp_server.py [--root <project root>]
+  python mcp_server.py [--root <project root>] [--platform claude-code|opencode]
 
 The root defaults to $TASK_HARNESS_ROOT, then $CLAUDE_PROJECT_DIR, then the working directory.
+Without --platform the client name sent in initialize decides it (opencode, else claude-code).
 """
 import argparse
 import json
@@ -19,7 +20,7 @@ SERVER_NAME = "task-harness"
 DEFAULT_PROTOCOL = "2025-06-18"
 
 INSTRUCTIONS = """task-harness tracks long tasks with a signed evidence ledger, frozen acceptance criteria and a final completion check.
-- Start: harness_status. If not initialised, harness_init(size). Fill .harness/charter.md, register every tool you will use in .harness/tools.json (copy entries from templates/tool-presets), fill .harness/acceptance.json, then acceptance_freeze BEFORE doing the work.
+- Start: harness_status. If not initialised, harness_init(size). Fill .harness/charter.md, register every tool you will use in .harness/tools.json (copy entries from .harness/tool-presets.json), fill .harness/acceptance.json, then acceptance_freeze BEFORE doing the work. Writing guides are in the guides_dir that harness_status returns.
 - Unregistered tools are denied by a PreToolUse hook. Direct edits of .harness/evidence.jsonl, unknowns.jsonl, state.json, calls.jsonl and hook.log are denied.
 - Observed evidence is recorded automatically by hooks from real tool calls; the hook tells you the ev_ ID after each call. Cite those IDs. You cannot create observed evidence yourself; evidence_add_derived records only derivations or inferences that link recorded evidence.
 - Unknown answers go to unknown_add / unknown_update (pass the current revision). Do not guess.
@@ -114,23 +115,25 @@ def require_root(root):
 def status(root):
     found = core.find_root(root)
     if found is None:
-        return {"initialised": False, "root": str(Path(root).resolve()), "next": "call harness_init(size)"}
+        return {"initialised": False, "root": str(Path(root).resolve()), "guides_dir": str(core.GUIDES),
+                "next": "call harness_init(size)"}
     state = core.load_state(found)
     progress = core.run_check(found, final=False)
     nxt = "fill charter.md, tools.json and acceptance.json, then acceptance_freeze" if not state.get("frozen") \
         else "do the work, then fill closure.json and run harness_check(final=true)"
-    return {"initialised": True, "root": str(found), "task_size": state["task_size"], "frozen": state.get("frozen"),
+    return {"initialised": True, "root": str(found), "platform": state.get("platform", "claude-code"),
+            "task_size": state["task_size"], "frozen": state.get("frozen"),
             "declared_incomplete": state.get("declared_incomplete"), "evidence_sources": progress["evidence_sources"],
             "open_unknowns": progress["open_unknowns"], "errors": progress["errors"], "warnings": progress["warnings"],
-            "next": nxt}
+            "guides_dir": str(core.GUIDES), "next": nxt}
 
 
-def call_tool(root, name, args):
+def call_tool(root, name, args, platform=core.CLAUDE_CODE):
     """Return (payload, meta)."""
     if name == "harness_status":
         return status(root), None
     if name == "harness_init":
-        return core.init_harness(root, args["size"]), None
+        return core.init_harness(root, args["size"], platform), None
     r = require_root(root)
     if name == "capabilities":
         return core.capabilities(r), None
@@ -180,10 +183,22 @@ def call_tool(root, name, args):
     raise core.HarnessError(f"unknown tool {name}")
 
 
-def handle(root, msg):
+class Session:
+    def __init__(self, platform_name=None):
+        self.platform = core.platform_of(platform_name) if platform_name else None
+
+    def on_initialize(self, params):
+        if self.platform is None:
+            client = ((params or {}).get("clientInfo") or {}).get("name") or ""
+            self.platform = core.OPENCODE if "opencode" in client.lower() else core.CLAUDE_CODE
+
+
+def handle(root, msg, session=None):
+    session = session or Session()
     method = msg.get("method")
     mid = msg.get("id")
     if method == "initialize":
+        session.on_initialize(msg.get("params"))
         requested = (msg.get("params") or {}).get("protocolVersion") or DEFAULT_PROTOCOL
         return {"jsonrpc": "2.0", "id": mid, "result": {
             "protocolVersion": requested, "capabilities": {"tools": {"listChanged": False}},
@@ -197,7 +212,7 @@ def handle(root, msg):
         name = params.get("name")
         args = params.get("arguments") or {}
         try:
-            payload, meta = call_tool(root, name, args)
+            payload, meta = call_tool(root, name, args, session.platform or core.CLAUDE_CODE)
             result = {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
                       "structuredContent": payload, "isError": False}
             if meta:
@@ -215,8 +230,10 @@ def handle(root, msg):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", default=os.environ.get("TASK_HARNESS_ROOT") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    parser.add_argument("--platform", choices=sorted(core.PLATFORMS))
     args = parser.parse_args()
     root = Path(args.root)
+    session = Session(args.platform)
     out = sys.stdout.buffer
     for raw in sys.stdin.buffer:
         line = raw.decode("utf-8", errors="replace").strip()
@@ -228,7 +245,7 @@ def main():
             reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
         else:
             try:
-                reply = handle(root, msg)
+                reply = handle(root, msg, session)
             except Exception as exc:
                 traceback.print_exc(file=sys.stderr)
                 reply = {"jsonrpc": "2.0", "id": msg.get("id"), "error": {"code": -32603, "message": str(exc)}}

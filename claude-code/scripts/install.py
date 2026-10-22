@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Install task-harness into one Claude Code project.
 
-  python install_claude.py --project <dir> [--destructive ask|allow|deny] [--link-skill] [--dry-run]
+  python install.py --project <dir> [--destructive ask|allow|deny] [--link-skill] [--dry-run]
 
 Writes (merging with existing content, after a timestamped backup):
   <project>/.claude/settings.json   PreToolUse, PostToolUse, PostToolUseFailure and Stop hooks
   <project>/.mcp.json               the task-harness stdio MCP server
-  <project>/.claude/skills/task-harness   link to this skill folder (with --link-skill)
-Running it again replaces only the task-harness entries.
+  <project>/.claude/skills/task-harness   link to the claude-code skill folder (with --link-skill)
+Running it again replaces only the task-harness entries of this platform.
 """
 import argparse
 import datetime
@@ -20,6 +20,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS.parent
+CORE_SCRIPTS = SKILL_DIR.parent / "core" / "scripts"
 MARKER = "task-harness"
 EVENTS = {"PreToolUse": "pre", "PostToolUse": "post", "PostToolUseFailure": "failure", "Stop": "stop"}
 
@@ -41,11 +42,16 @@ def hook_command(mode):
     return f'"{Path(sys.executable).as_posix()}" "{(SCRIPTS / "hooks.py").as_posix()}" {mode}'
 
 
+def is_own_hook(command):
+    """This platform's task-harness hook, including the v0.2 layout (task-harness/scripts/hooks.py)."""
+    command = command.replace("\\", "/")
+    return MARKER in command and "hooks.py" in command and "/opencode/scripts/" not in command
+
+
 def merged_settings(settings, destructive):
     hooks = settings.setdefault("hooks", {})
     for event, mode in EVENTS.items():
-        groups = [g for g in hooks.get(event, []) if not any(MARKER in h.get("command", "") and "hooks.py" in h.get("command", "")
-                                                              for h in g.get("hooks", []))]
+        groups = [g for g in hooks.get(event, []) if not any(is_own_hook(h.get("command", "")) for h in g.get("hooks", []))]
         entry = {"hooks": [{"type": "command", "command": hook_command(mode), "timeout": 60}]}
         if event != "Stop":
             entry = {"matcher": "*", **entry}
@@ -59,7 +65,8 @@ def merged_settings(settings, destructive):
 def merged_mcp(config, project):
     config.setdefault("mcpServers", {})[MARKER] = {
         "type": "stdio", "command": Path(sys.executable).as_posix(),
-        "args": [(SCRIPTS / "mcp_server.py").as_posix(), "--root", Path(project).resolve().as_posix()],
+        "args": [(CORE_SCRIPTS / "mcp_server.py").as_posix(), "--root", Path(project).resolve().as_posix(),
+                 "--platform", "claude-code"],
     }
     return config
 
