@@ -20,8 +20,8 @@ SERVER_NAME = "task-harness"
 DEFAULT_PROTOCOL = "2025-06-18"
 
 INSTRUCTIONS = """task-harness tracks long tasks with a signed evidence ledger, frozen acceptance criteria and a final completion check.
-- Start: harness_status. If not initialised, harness_init(size). Fill .harness/charter.md, register every tool you will use in .harness/tools.json (copy entries from .harness/tool-presets.json), fill .harness/acceptance.json, then acceptance_freeze BEFORE doing the work. Writing guides are in the guides_dir that harness_status returns.
-- Unregistered tools are denied by a PreToolUse hook. Direct edits of .harness/evidence.jsonl, unknowns.jsonl, state.json, calls.jsonl and hook.log are denied.
+- Start: harness_status. If not initialised, harness_init(size). Fill .harness/charter.md and .harness/acceptance.json, then acceptance_freeze BEFORE doing the work. Writing guides are in the guides_dir that harness_status returns.
+- Direct edits of .harness/evidence.jsonl, unknowns.jsonl, state.json, calls.jsonl and hook.log are denied by a PreToolUse hook.
 - Observed evidence is recorded automatically by hooks from real tool calls; the hook tells you the ev_ ID after each call. Cite those IDs. You cannot create observed evidence yourself; evidence_add_derived records only derivations or inferences that link recorded evidence.
 - Unknown answers go to unknown_add / unknown_update (pass the current revision). Do not guess.
 - Do not repeat an unchanged call. A host timeout without a result means the outcome is unknown.
@@ -47,9 +47,6 @@ TOOLS = [
      "description": "Create .harness/ from the templates. size: small (one exchange), medium (several steps and tools), long (several sessions).",
      "inputSchema": {"type": "object", "properties": {"size": {"type": "string", "enum": core.SIZES}},
                      "required": ["size"], "additionalProperties": False}},
-    {"name": "capabilities", "annotations": READ_ONLY,
-     "description": "Recompute now which registered tools are usable (declared availability, required executables and environment variables), grouped by identical facts. Group names together are the complete registered tool list.",
-     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
     {"name": "evidence_list", "annotations": READ_ONLY,
      "description": "List recorded evidence (ID, tool, authority, confidence, subject, source) without results. Use evidence_view for content.",
      "inputSchema": {"type": "object", "properties": {"tool": STR, "operation": STR,
@@ -119,7 +116,7 @@ def status(root):
                 "next": "call harness_init(size)"}
     state = core.load_state(found)
     progress = core.run_check(found, final=False)
-    nxt = "fill charter.md, tools.json and acceptance.json, then acceptance_freeze" if not state.get("frozen") \
+    nxt = "fill charter.md and acceptance.json, then acceptance_freeze" if not state.get("frozen") \
         else "do the work, then fill closure.json and run harness_check(final=true)"
     return {"initialised": True, "root": str(found), "platform": state.get("platform", "claude-code"),
             "task_size": state["task_size"], "frozen": state.get("frozen"),
@@ -135,8 +132,6 @@ def call_tool(root, name, args, platform=core.CLAUDE_CODE):
     if name == "harness_init":
         return core.init_harness(root, args["size"], platform), None
     r = require_root(root)
-    if name == "capabilities":
-        return core.capabilities(r), None
     if name == "evidence_list":
         return core.list_evidence(r, args.get("tool"), args.get("operation"), args.get("offset", 0), args.get("limit")), None
     if name == "evidence_view":

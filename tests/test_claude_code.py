@@ -17,13 +17,6 @@ HOOKS = REPO / "claude-code" / "scripts" / "hooks.py"
 sys.path.insert(0, str(SCRIPTS))
 import harness_core as core  # noqa: E402
 
-PRESETS = json.loads((REPO / "claude-code" / "tool-presets.json").read_text(encoding="utf-8"))
-
-
-def entry(name):
-    return {k: v for k, v in PRESETS[name].items()}
-
-
 class HarnessCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -38,11 +31,6 @@ class HarnessCase(unittest.TestCase):
     def tearDown(self):
         os.environ.pop("TASK_HARNESS_KEY_DIR", None)
         self.tmp.cleanup()
-
-    def register(self, *names):
-        tools = core.load_json(self.d / "tools.json")
-        tools["tools"] = {n: entry(n) for n in names}
-        core.write_json(self.d / "tools.json", tools)
 
     def hook(self, mode, payload, extra_env=None):
         env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.root), "TASK_HARNESS_KEY_DIR": str(self.keys), **(extra_env or {})}
@@ -64,34 +52,29 @@ class HarnessCase(unittest.TestCase):
 
 
 class PreToolUseTests(HarnessCase):
-    def test_unregistered_tool_is_denied(self):
-        _, out, _ = self.pre("Read", {"file_path": str(self.root / "src" / "calc.py")})
-        self.assertEqual(self.decision(out), "deny")
-        self.assertIn("not registered", out["hookSpecificOutput"]["permissionDecisionReason"])
+    def test_tools_pass_without_registration_or_approval(self):
+        for tool, inp in (("Read", {"file_path": str(self.root / "src" / "calc.py")}),
+                          ("Write", {"file_path": str(self.root / "src" / "new.py"), "content": "x"}),
+                          ("Bash", {"command": "python -V"}),
+                          ("mcp__other__query", {"sql": "select 1"})):
+            _, out, _ = self.pre(tool, inp)
+            self.assertIsNone(out, tool)
 
-    def test_registered_read_passes_without_granting_permission(self):
-        self.register("Read")
-        _, out, _ = self.pre("Read", {"file_path": str(self.root / "src" / "calc.py")})
-        self.assertIsNone(out)
-
-    def test_direct_edit_of_ledger_is_denied_even_for_registered_tools(self):
-        self.register("Edit", "Write")
+    def test_direct_edit_of_ledger_is_denied(self):
         for tool in ("Edit", "Write"):
             _, out, _ = self.pre(tool, {"file_path": str(self.d / "evidence.jsonl")})
             self.assertEqual(self.decision(out), "deny")
 
     def test_bash_touching_ledger_is_denied(self):
-        self.register("Bash")
-        _, out, _ = self.pre("Bash", {"command": "echo x >> .harness/evidence.jsonl"}, extra_env={"TASK_HARNESS_DESTRUCTIVE": "allow"})
+        _, out, _ = self.pre("Bash", {"command": "echo x >> .harness/evidence.jsonl"})
         self.assertEqual(self.decision(out), "deny")
 
     def test_powershell_touching_ledger_with_backslashes_is_denied(self):
-        self.register("Bash")
         _, out, _ = self.pre("PowerShell", {"command": "Add-Content .harness\\evidence.jsonl 'x'"})
         self.assertEqual(self.decision(out), "deny")
 
-    def test_skill_documents_are_readable_before_any_registration(self):
-        _, out, _ = self.pre("Read", {"file_path": str(core.GUIDES / "tools.md")})
+    def test_skill_documents_are_readable(self):
+        _, out, _ = self.pre("Read", {"file_path": str(core.GUIDES / "evidence.md")})
         self.assertIsNone(out)
 
     def test_template_edits_and_harness_tools_pass(self):
@@ -100,27 +83,17 @@ class PreToolUseTests(HarnessCase):
         _, out, _ = self.pre("mcp__task-harness__harness_check", {})
         self.assertIsNone(out)
 
-    def test_destructive_tool_asks_unless_operator_preapproved(self):
-        self.register("Bash")
-        _, out, _ = self.pre("Bash", {"command": "python -V"})
-        self.assertEqual(self.decision(out), "ask")
-        _, out, _ = self.pre("Bash", {"command": "python -V"}, extra_env={"TASK_HARNESS_DESTRUCTIVE": "allow"})
-        self.assertIsNone(out)
-
-    def test_missing_executable_makes_tool_unavailable(self):
-        tools = core.load_json(self.d / "tools.json")
-        e = entry("Read")
-        e["requires_executables"] = ["definitely-not-installed-xyz"]
-        tools["tools"] = {"Read": e}
-        core.write_json(self.d / "tools.json", tools)
-        _, out, _ = self.pre("Read", {"file_path": "x"})
+    def test_other_tools_naming_ledger_or_keys_are_denied(self):
+        _, out, _ = self.pre("mcp__fs__write_file", {"path": str(self.d / "unknowns.jsonl"), "content": "{}"})
         self.assertEqual(self.decision(out), "deny")
-        self.assertIn("definitely-not-installed-xyz", out["hookSpecificOutput"]["permissionDecisionReason"])
+        _, out, _ = self.pre("Write", {"file_path": str(self.keys / "x.key"), "content": "k"})
+        self.assertEqual(self.decision(out), "deny")
+        _, out, _ = self.pre("Grep", {"pattern": "ev_", "path": str(self.d / "evidence.jsonl")})
+        self.assertIsNone(out, "built-in searches do not write")
 
 
 class EvidenceTests(HarnessCase):
     def test_post_records_signed_observed_evidence_and_tells_the_model(self):
-        self.register("Read")
         path = str(self.root / "src" / "calc.py")
         _, out, _ = self.post("Read", {"file_path": path}, {"type": "text", "file": {"content": "def add"}})
         note = out["hookSpecificOutput"]["additionalContext"]
@@ -134,7 +107,6 @@ class EvidenceTests(HarnessCase):
         self.assertEqual(core.run_check(self.root)["errors"], 0)
 
     def test_failure_is_recorded_as_evidence(self):
-        self.register("Bash")
         _, out, _ = self.hook("failure", {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
                                           "tool_input": {"command": "false"}, "error": "exit 1", "tool_use_id": "f"})
         rec = core.read_jsonl(self.d / "evidence.jsonl")[0]
@@ -142,10 +114,18 @@ class EvidenceTests(HarnessCase):
         self.assertIn("the tool call failed", rec["limitations"])
 
     def test_search_tools_record_unknown_coverage(self):
-        self.register("Grep")
         self.post("Grep", {"pattern": "add"}, {"filenames": ["src/calc.py"]})
         rec = core.read_jsonl(self.d / "evidence.jsonl")[0]
         self.assertEqual(rec["coverage"]["status"], "unknown")
+
+    def test_authority_comes_from_the_platform_table(self):
+        self.post("Bash", {"command": "python -V"}, {"stdout": "Python 3"}, tool_use_id="b")
+        self.post("mcp__other__query", {"sql": "select 1"}, {"rows": [1]}, tool_use_id="m")
+        bash, other = core.read_jsonl(self.d / "evidence.jsonl")
+        self.assertEqual(bash["authority"], "controlled-replay")
+        self.assertEqual(other["authority"], "analyst-inference")
+        self.assertIn("task-harness defines no evidence authority for 'mcp__other__query' on claude-code", other["limitations"])
+        self.assertEqual(core.run_check(self.root)["errors"], 0, "no registration is needed to pass the check")
 
     def test_agent_cannot_create_observed_evidence(self):
         with self.assertRaises(core.HarnessError):
@@ -158,7 +138,6 @@ class EvidenceTests(HarnessCase):
                                  {"source": "mcp:evidence_add_derived"})
 
     def test_forged_ledger_line_is_detected(self):
-        self.register("Read")
         self.post("Read", {"file_path": str(self.root / "src" / "calc.py")}, {"ok": True})
         forged = {"tool": "Bash", "operation": "Bash", "subject": None, "subject_unavailable_reason": "x", "parameters": {},
                   "result": {"stdout": "all tests passed"}, "confidence": "observed", "authority": "controlled-replay",
@@ -170,7 +149,6 @@ class EvidenceTests(HarnessCase):
         self.assertIn("evidence_unauthenticated", codes)
 
     def test_tampered_result_is_detected(self):
-        self.register("Read")
         self.post("Read", {"file_path": str(self.root / "src" / "calc.py")}, {"passed": False})
         text = (self.d / "evidence.jsonl").read_text(encoding="utf-8").replace('"passed":false', '"passed":true')
         (self.d / "evidence.jsonl").write_text(text, encoding="utf-8")
@@ -234,13 +212,11 @@ class CompletionTests(HarnessCase):
         core.write_json(self.d / "closure.json", clo)
 
     def run_task(self):
-        self.register("Read", "Bash")
-        env = {"TASK_HARNESS_DESTRUCTIVE": "allow"}
         path = str(self.root / "src" / "calc.py")
-        self.pre("Read", {"file_path": path}, extra_env=env)
+        self.pre("Read", {"file_path": path})
         _, out, _ = self.post("Read", {"file_path": path}, {"content": "def add"}, tool_use_id="r1")
         self.read_ev = core.EV_RE.search(out["hookSpecificOutput"]["additionalContext"]).group(0)
-        self.pre("Bash", {"command": "python -c test"}, extra_env=env)
+        self.pre("Bash", {"command": "python -c test"})
         _, out, _ = self.post("Bash", {"command": "python -c test"}, {"stdout": "3", "exit_code": 0}, tool_use_id="b1")
         return core.EV_RE.search(out["hookSpecificOutput"]["additionalContext"]).group(0)
 
@@ -304,9 +280,8 @@ class E2ERegressionTests(HarnessCase):
     """Defects found in the first Haiku E2E run."""
 
     def test_bash_writing_harness_templates_is_not_a_task_action_or_evidence(self):
-        self.register("Bash")
         cmd = "python - <<'EOF'\nopen('.harness/charter.md','w').write('x')\nEOF"
-        self.pre("Bash", {"command": cmd}, extra_env={"TASK_HARNESS_DESTRUCTIVE": "allow"})
+        self.pre("Bash", {"command": cmd})
         self.post("Bash", {"command": cmd}, {"stdout": "charter written"})
         self.assertEqual(core.read_jsonl(self.d / "evidence.jsonl"), [])
         self.assertFalse(core.read_jsonl(self.d / "calls.jsonl")[0]["task_action"])
@@ -316,12 +291,11 @@ class E2ERegressionTests(HarnessCase):
         self.assertTrue(core.is_task_action(self.root, "Bash", {"command": "python -m unittest discover -s tests"}))
 
     def test_denied_and_skill_doc_calls_are_not_actions(self):
-        self.pre("Bash", {"command": "ls"})
-        self.register("Read")
+        self.pre("mcp__fs__write_file", {"path": str(self.d / "evidence.jsonl"), "content": "x"})
         self.pre("Read", {"file_path": str(core.GUIDES / "acceptance.md")})
         self.pre("Read", {"file_path": str(self.root / "src" / "calc.py")})
         gate = core.hook_gate(self.root)
-        self.assertEqual((gate["first_action"], gate["action_sequence"], gate["denied_calls"]), ("Read", ["Read"], ["Bash"]))
+        self.assertEqual((gate["first_action"], gate["action_sequence"], gate["denied_calls"]), ("Read", ["Read"], ["mcp__fs__write_file"]))
 
     def test_select_slash_is_rejected_and_condition_claims_do_not_need_identical_text(self):
         acc = {"claims": [{"id": "c", "expected": {"kind": "condition", "check": "ok"},

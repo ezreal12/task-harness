@@ -23,9 +23,6 @@ sys.path.insert(0, str(SCRIPTS))
 import harness_core as core  # noqa: E402
 import mcp_server  # noqa: E402
 
-PRESETS = json.loads((REPO / "opencode" / "tool-presets.json").read_text(encoding="utf-8"))
-
-
 class OpencodeCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -40,12 +37,6 @@ class OpencodeCase(unittest.TestCase):
     def tearDown(self):
         os.environ.pop("TASK_HARNESS_KEY_DIR", None)
         self.tmp.cleanup()
-
-    def register(self, *names, extra=None):
-        tools = core.load_json(self.d / "tools.json")
-        tools["tools"] = {n: dict(PRESETS[n]) for n in names}
-        tools["tools"].update(extra or {})
-        core.write_json(self.d / "tools.json", tools)
 
     def hook(self, mode, payload, args=(), extra_env=None, script=HOOKS, bridge=True):
         env = {k: v for k, v in os.environ.items() if k != "TASK_HARNESS_STOP_VIA"}
@@ -84,38 +75,22 @@ class BridgeTests(OpencodeCase):
 
 
 class PreToolUseTests(OpencodeCase):
-    def test_unregistered_tool_is_denied_with_exit_code_2(self):
-        code, out, err = self.pre("Glob", {"pattern": "*.py"})
-        self.assertEqual((code, out), (2, None))
-        self.assertIn("not registered", err)
+    def test_tools_pass_without_registration_or_approval(self):
+        for tool, inp in (("Glob", {"pattern": "*.py"}), ("Read", {"file_path": "src/calc.py"}),
+                          ("Bash", {"command": "python -V"}), ("Write", {"file_path": "src/new.py", "content": "x"}),
+                          ("TaskHarnessHarnessStatus", {}), ("PlaywrightBrowserSnapshot", {})):
+            code, out, err = self.pre(tool, inp)
+            self.assertEqual((code, out), (0, None), f"{tool}: {err}")
 
-    def test_lowercase_registration_matches_the_pascalcase_name(self):
-        self.register("read")
-        code, out, _ = self.pre("Read", {"file_path": "src/calc.py"})
-        self.assertEqual((code, out), (0, None))
-
-    def test_mcp_tools_match_their_opencode_names(self):
-        code, _, _ = self.pre("TaskHarnessHarnessStatus", {})
-        self.assertEqual(code, 0, "harness tools need no registration")
-        entry = dict(PRESETS["read"])
-        self.register(extra={"playwright_browser_snapshot": entry})
-        code, _, _ = self.pre("PlaywrightBrowserSnapshot", {})
-        self.assertEqual(code, 0)
-
-    def test_ask_becomes_deny_because_omo_has_no_prompt(self):
-        self.register("bash")
-        code, _, err = self.pre("Bash", {"command": "python -V"})
-        self.assertEqual(code, 2)
-        self.assertIn("cannot show an approval prompt", err)
+    def test_hook_commands_from_earlier_installs_still_run(self):
         code, _, _ = self.pre("Bash", {"command": "python -V"}, args=("--destructive", "allow"))
         self.assertEqual(code, 0)
 
     def test_direct_edits_of_harness_records_are_denied(self):
-        self.register("edit", "write", "bash")
         for tool in ("Edit", "Write"):
             code, _, err = self.pre(tool, {"file_path": str(self.d / "evidence.jsonl")})
             self.assertEqual(code, 2, tool)
-        code, _, _ = self.pre("Bash", {"command": "echo x >> .harness\\calls.jsonl"}, args=("--destructive", "allow"))
+        code, _, _ = self.pre("Bash", {"command": "echo x >> .harness\\calls.jsonl"})
         self.assertEqual(code, 2)
 
     def test_patch_naming_a_harness_record_is_denied(self):
@@ -124,24 +99,35 @@ class PreToolUseTests(OpencodeCase):
         self.assertEqual(code, 2)
         self.assertIn(".harness/state.json", err)
 
-    def test_registered_writer_whose_arguments_name_a_record_is_denied(self):
-        writer = dict(PRESETS["write"])
-        self.register(extra={"fs_write_file": writer})
-        code, _, _ = self.pre("FsWriteFile", {"path": str(self.d / "unknowns.jsonl"), "content": "{}"}, args=("--destructive", "allow"))
+    def test_unknown_tool_whose_arguments_name_a_record_is_denied(self):
+        code, _, _ = self.pre("FsWriteFile", {"path": str(self.d / "unknowns.jsonl"), "content": "{}"})
         self.assertEqual(code, 2)
-        code, _, _ = self.pre("FsWriteFile", {"path": "notes.txt", "content": "{}"}, args=("--destructive", "allow"))
+        code, _, _ = self.pre("FsWriteFile", {"path": "notes.txt", "content": "{}"})
         self.assertEqual(code, 0)
 
-    def test_skill_documents_and_templates_need_no_registration(self):
-        code, _, _ = self.pre("Read", {"file_path": str(core.GUIDES / "tools.md")})
+    def test_skill_documents_and_templates_pass(self):
+        code, _, _ = self.pre("Read", {"file_path": str(core.GUIDES / "evidence.md")})
         self.assertEqual(code, 0)
         code, _, _ = self.pre("Edit", {"file_path": str(self.d / "charter.md")})
         self.assertEqual(code, 0)
 
+    def test_bash_in_a_non_git_project_uses_the_installed_root(self):
+        """opencode 1.19.3 + omO 5.1.10 give the bash PreToolUse hook "/" as cwd and CLAUDE_PROJECT_DIR in a project
+        that is not a git repository (checked with a probe hook)."""
+        slash = {"cwd": "/"}
+        env = {"CLAUDE_PROJECT_DIR": "/"}
+        cmd = {"command": "echo x >> .harness/evidence.jsonl"}
+        code, _, _ = self.hook("pre", {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": cmd,
+                                       "tool_use_id": "b0", **slash}, extra_env=env)
+        self.assertEqual(code, 0, "without --root the hook cannot find the project")
+        code, _, _ = self.hook("pre", {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": cmd,
+                                       "tool_use_id": "b1", **slash}, args=("--root", str(self.root)), extra_env=env)
+        self.assertEqual(code, 2)
+        self.assertEqual([c["tool_use_id"] for c in core.read_jsonl(self.d / "calls.jsonl")], ["b1"])
+
 
 class EvidenceTests(OpencodeCase):
     def test_post_records_signed_evidence_with_the_file_subject(self):
-        self.register("read")
         self.pre("Read", {"file_path": "src/calc.py"})
         _, out, _ = self.post("Read", {"file_path": "src/calc.py"},
                               {"title": "read", "output": "<content>def add</content>", "metadata": {"truncated": False}})
@@ -154,14 +140,11 @@ class EvidenceTests(OpencodeCase):
         self.assertEqual(core.run_check(self.root)["errors"], 0)
 
     def test_mcp_result_without_output_is_marked(self):
-        entry = dict(PRESETS["read"])
-        self.register(extra={"context7_query_docs": entry})
         self.post("Context7QueryDocs", {"library_id": "x"}, {"title": "context7_query_docs"})
         rec = core.read_jsonl(self.d / "evidence.jsonl")[0]
         self.assertTrue(any("no output" in x for x in rec["limitations"]))
 
     def test_failed_calls_show_up_as_calls_without_result(self):
-        self.register("read")
         self.pre("Read", {"file_path": "missing.txt"}, call_id="call_a")
         self.pre("Read", {"file_path": "src/calc.py"}, call_id="call_b")
         self.post("Read", {"file_path": "src/calc.py"}, {"title": "read", "output": "x"}, call_id="call_b")
@@ -220,13 +203,13 @@ class StopTests(OpencodeCase):
 
 
 class SetupTests(unittest.TestCase):
-    def test_init_uses_opencode_presets_and_records_the_platform(self):
+    def test_init_records_the_platform_and_copies_no_tool_registry(self):
         with tempfile.TemporaryDirectory() as tmp:
             os.environ["TASK_HARNESS_KEY_DIR"] = str(Path(tmp) / "keys")
             try:
                 core.init_harness(Path(tmp), "small", core.OPENCODE)
-                presets = core.load_json(core.hdir(Path(tmp)) / "tool-presets.json")
-                self.assertIn("bash", presets)
+                d = core.hdir(Path(tmp))
+                self.assertFalse((d / "tools.json").exists() or (d / "tool-presets.json").exists())
                 self.assertEqual(core.load_state(Path(tmp))["platform"], "opencode")
             finally:
                 os.environ.pop("TASK_HARNESS_KEY_DIR", None)
@@ -255,6 +238,10 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(len(commands), 2)
             self.assertTrue(any("/claude-code/scripts/hooks.py" in c for c in commands))
             self.assertTrue(any("/opencode/scripts/hooks.py" in c for c in commands))
+            root = Path(tmp).resolve().as_posix()
+            self.assertTrue(all(f'--root "{root}"' in h["command"] for e in ("PreToolUse", "PostToolUse", "Stop")
+                                for g in settings["hooks"][e] for h in g["hooks"] if "/opencode/" in h["command"]))
+            self.assertNotIn("env", settings, "no operator approval setting is written")
             config = json.loads((Path(tmp) / "opencode.json").read_text(encoding="utf-8"))
             self.assertIn("--platform", config["mcp"]["task-harness"]["command"])
             self.assertEqual(config["mcp"]["task-harness"]["command"][-1], "opencode")

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """opencode 1.x hooks for task-harness, run by omO (oh-my-openagent) from .claude/settings.json.
 
-  python hooks.py pre  [--destructive ask|allow|deny]   PreToolUse   deny unregistered tools and direct edits of harness records
-  python hooks.py post                                   PostToolUse  record the real tool input and output as signed evidence
-  python hooks.py stop                                   Stop         block stopping until the final check passes
+  python hooks.py pre  [--root DIR]   PreToolUse   deny direct edits of harness records and record the call
+  python hooks.py post [--root DIR]   PostToolUse  record the real tool input and output as signed evidence
+  python hooks.py stop [--root DIR]   Stop         block stopping until the final check passes
 
 opencode itself has no Claude Code hooks. omO's claude-code-hooks bridge reads .claude/settings.json and runs these
 commands from opencode's plugin events. What the bridge does differently from Claude Code (checked in omO 5.1.10,
@@ -12,8 +12,11 @@ dist/index.js) and how this adapter handles it:
 - Tool names arrive in PascalCase ("bash" -> "Bash", "task-harness_harness_status" -> "TaskHarnessHarnessStatus").
   Registry lookups compare names without case, "-", "_" and spaces.
 - Tool input keys arrive in snake_case ("filePath" -> "file_path").
-- A PreToolUse result of "ask", and a hook that exits with code 1, both let the call run: the bridge only blocks on
-  "deny" or exit code 2. This adapter turns "ask" into "deny", and exits with code 2 when it cannot decide.
+- A hook that exits with code 1 lets the call run: the bridge only blocks on "deny" or exit code 2. This adapter
+  exits with code 2 when it denies a call or cannot decide.
+- In a project that is not a git repository, the bridge gives the bash PreToolUse hook "/" as both cwd and
+  CLAUDE_PROJECT_DIR (other tools get the project folder). install.py writes the project folder into the hook
+  command as --root, which is used when the payload's folder has no .harness/.
 - No hook runs when a tool fails, so failed calls leave a "pre" record without a result (counted in the check).
 - MCP tool results reach PostToolUse without their output.
 - Stop runs on session.idle and continues the session by sending the block reason as a new prompt. `opencode run`
@@ -48,13 +51,8 @@ def deny(reason):
     return 2
 
 
-def on_pre(root, data, destructive):
-    decision, reason = hook_logic.pre(root, data, PLATFORM, destructive)
-    if decision == "ask":
-        decision = "deny"
-        reason += (" omO cannot show an approval prompt for hook decisions, so the call is denied. The operator can "
-                   "pre-approve destructive tools (install.py --destructive allow) and use opencode's own permission "
-                   "settings to be asked instead.")
+def on_pre(root, data):
+    decision, reason = hook_logic.pre(root, data, PLATFORM)
     if decision == "deny":
         return deny(reason)
     return 0
@@ -92,9 +90,10 @@ def main(argv=None):
         sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["pre", "post", "stop"])
-    parser.add_argument("--destructive", choices=["ask", "allow", "deny"])
+    parser.add_argument("--root", help="project folder, used when the hook payload names a folder without .harness/")
+    # Accepted and ignored so that hook commands written by earlier versions keep working.
+    parser.add_argument("--destructive", choices=["ask", "allow", "deny"], help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    destructive = args.destructive or os.environ.get("TASK_HARNESS_DESTRUCTIVE", "ask")
     raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
     try:
         data = json.loads(raw) if raw.strip() else {}
@@ -107,10 +106,12 @@ def main(argv=None):
     root = None
     try:
         root = hook_logic.resolve_root(data)
+        if root is None and args.root:
+            root = core.find_root(args.root)
         if root is None:
             return 0
         if args.mode == "pre":
-            return on_pre(root, data, destructive)
+            return on_pre(root, data)
         if args.mode == "post":
             return on_post(root, data)
         return on_stop(root, data)

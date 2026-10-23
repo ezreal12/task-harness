@@ -8,9 +8,9 @@ Claude Code와 opencode 1.x를 지원한다. opencode 2.x는 지원하지 않는
 
 | 폴더 | 내용 |
 | --- | --- |
-| `core/` | 두 플랫폼이 함께 쓰는 부분. `scripts/harness_core.py`(장부, 서명, 동결, 판정, 플랫폼별 도구 이름 규칙), `scripts/hook_logic.py`(hook의 허용·기록·종료 판단), `scripts/mcp_server.py`(stdio MCP 서버), `scripts/harness.py`(사람용 CLI), `templates/`(`.harness/`에 복사되는 양식), `guides/`(양식 작성 가이드) |
-| `claude-code/` | Claude Code용 스킬 폴더. `SKILL.md`, `scripts/hooks.py`(Claude Code hook 어댑터), `scripts/install.py`, `tool-presets.json` |
-| `opencode/` | opencode 1.x용 스킬 폴더. `SKILL.md`, `scripts/hooks.py`(omO가 실행하는 hook 어댑터), `scripts/install.py`, `scripts/run.py`(비대화 실행기), `tool-presets.json` |
+| `core/` | 두 플랫폼이 함께 쓰는 부분. `scripts/harness_core.py`(장부, 서명, 동결, 판정, 플랫폼별 도구 이름 규칙), `scripts/hook_logic.py`(hook의 장부 보호·근거 기록·종료 판단), `scripts/mcp_server.py`(stdio MCP 서버), `scripts/harness.py`(사람용 CLI), `templates/`(`.harness/`에 복사되는 양식), `guides/`(양식 작성 가이드) |
+| `claude-code/` | Claude Code용 스킬 폴더. `SKILL.md`, `scripts/hooks.py`(Claude Code hook 어댑터), `scripts/install.py` |
+| `opencode/` | opencode 1.x용 스킬 폴더. `SKILL.md`, `scripts/hooks.py`(omO가 실행하는 hook 어댑터), `scripts/install.py`, `scripts/run.py`(비대화 실행기) |
 | `tests/` | `test_claude_code.py`(코어와 Claude Code 어댑터), `test_opencode.py`(opencode 어댑터, 실행기, 설치기) |
 | `docs/` | 작업 이력과 대화 기록 |
 
@@ -22,9 +22,11 @@ Claude Code와 opencode 1.x를 지원한다. opencode 2.x는 지원하지 않는
 | MCP 서버 등록 | `.mcp.json` | `opencode.json`의 `mcp` |
 | 스킬 위치 | `.claude/skills/task-harness` | `.opencode/skills/task-harness` |
 | MCP 도구 이름 | `mcp__task-harness__harness_status` | `task-harness_harness_status` |
-| 파괴적 도구 | 승인 창(`ask`) | omO가 승인 창을 띄우지 못하므로 거부. 운영자가 `--destructive allow`로 미리 승인 가능 |
+| 도구 사용 승인 | Claude Code 자체 권한 설정 | opencode 자체 `permission` 설정 |
 | 실패한 호출 | PostToolUseFailure로 근거 기록 | hook이 실행되지 않음. 판정에서 `calls_without_result`로 센다 |
 | 종료 판정 | Stop hook | TUI와 `serve`+`--attach`: Stop hook. `opencode run` 단독: `opencode/scripts/run.py` |
+
+하네스는 도구를 등록받거나 사용을 제한하지 않는다. hook이 거부하는 것은 `.harness/`의 장부 파일과 서명 키를 직접 쓰는 호출뿐이다. 도구별 출처 등급은 `core/guides/evidence.md`의 표대로 코드에 고정되어 있다.
 
 두 플랫폼의 hook은 같은 `.claude/settings.json`에 함께 들어갈 수 있다. opencode 어댑터는 omO가 붙이는 `hook_source: "opencode-plugin"`이 있는 호출만, Claude Code 어댑터는 그 표시가 없는 호출만 처리한다.
 

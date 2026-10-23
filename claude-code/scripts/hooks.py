@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Claude Code hooks for task-harness.
 
-  python hooks.py pre       PreToolUse          deny unregistered tools and direct edits of harness records
+  python hooks.py pre       PreToolUse          deny direct edits of harness records and record the call
   python hooks.py post      PostToolUse         record the real tool input and output as signed evidence
   python hooks.py failure   PostToolUseFailure  record the failed call as evidence
   python hooks.py stop      Stop                block stopping until the final check passes
@@ -11,7 +11,6 @@ The hooks do nothing when the project has no .harness/ directory. omO (oh-my-ope
 opencode/scripts/hooks.py.
 """
 import json
-import os
 import sys
 import traceback
 from pathlib import Path
@@ -29,7 +28,7 @@ def emit(obj):
 
 
 def on_pre(root, data):
-    decision, reason = hook_logic.pre(root, data, PLATFORM, os.environ.get("TASK_HARNESS_DESTRUCTIVE", "ask"))
+    decision, reason = hook_logic.pre(root, data, PLATFORM)
     if decision:
         emit({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
                                      "permissionDecisionReason": reason}})

@@ -14,7 +14,7 @@ task-harness 제한 값 (limits.md)
 - 1절 각 행의 "근거"는 다음 중 하나로 시작해야 한다. 그렇지 않으면 검사에서 unjustified_limit 오류가 난다.
   `measured:ev_...`(측정한 근거 ID) / `format:`(파일·데이터 형식의 제약) / `protocol:`(프로토콜 제약) / `authority:`(권한·정책 제약)
 - "에이전트가 많이 못 읽을 것 같아서" 같은 가정은 근거가 될 수 없다.
-- 작성 방법: guides/tools.md 의 "제한 값" 절
+- 작성 방법: guides/limits.md
 -->
 
 # 제한 값

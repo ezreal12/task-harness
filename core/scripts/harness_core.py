@@ -23,7 +23,7 @@ GUIDES = HERE.parent / "guides"
 REPO_DIR = HERE.parent.parent
 HARNESS_DIR = ".harness"
 # Tools served by mcp_server.py. Each platform prefixes them in its own way.
-HARNESS_TOOL_NAMES = ["harness_status", "harness_init", "capabilities", "evidence_list", "evidence_view",
+HARNESS_TOOL_NAMES = ["harness_status", "harness_init", "evidence_list", "evidence_view",
                       "evidence_add_derived", "unknown_add", "unknown_update", "unknown_list", "acceptance_freeze",
                       "file_digest", "harness_check", "declare_incomplete"]
 
@@ -37,10 +37,6 @@ OBLIGATION_DISPOSITIONS = ["active", "blocked", "out-of-scope"]
 NON_PASS = ["fail", "unknown", "unsupported", "truncated", "skipped"]
 RESULT_STATUSES = ["pass"] + NON_PASS
 SIZES = ["small", "medium", "long"]
-EFFECT_KEYS = ["mutatesTarget", "mutatesSession", "writesFilesystem", "launchesProcess", "accessesNetwork",
-               "changesUiState", "mayDiscardData", "executesForeignCode", "affectsSharedState", "idempotent"]
-DESTRUCTIVE_KEYS = ["mayDiscardData", "executesForeignCode", "affectsSharedState"]
-UNCACHEABLE_KEYS = ["mutatesTarget", "writesFilesystem", "mayDiscardData", "executesForeignCode", "affectsSharedState"]
 RECOVERY_CLASSES = ["tool-missing", "registration", "client-approval", "unavailable", "path",
                     "host-timeout", "server-timeout", "invalid-input"]
 CHECKPOINT_VERDICTS = ["established", "not-established", "negative"]
@@ -53,14 +49,18 @@ class Platform:
 
     meta_tools only operate the agent itself and are not task actions. file_tools take a single file path.
     shell_tools and patch_tools carry free text that can name any file, so it is scanned for harness paths.
+    authorities fixes the evidence authority of each built-in tool's results; enumerating tools are searches and
+    listings whose results may be incomplete.
     """
 
     def __init__(self, name, harness_tool_format, meta_tools, read_tools, file_tools, shell_tools, patch_tools,
-                 normalize_names, claude_transcript, invalid_tools=()):
+                 normalize_names, claude_transcript, authorities, enumerating, invalid_tools=()):
         self.name = name
         self.harness_tool_format = harness_tool_format
         self.normalize_names = normalize_names
         self.claude_transcript = claude_transcript
+        self.authorities = {self.key(t): a for t, a in authorities.items()}
+        self.enumerating = {self.key(t) for t in enumerating}
         self.meta_tools = {self.key(t) for t in meta_tools}
         self.read_tools = {self.key(t) for t in read_tools}
         self.file_tools = {self.key(t) for t in file_tools}
@@ -99,19 +99,35 @@ class Platform:
     def is_patch(self, name):
         return self.key(name) in self.patch_tools
 
-    @property
-    def presets(self):
-        return REPO_DIR / self.name / "tool-presets.json"
+    def authority(self, name):
+        """Evidence authority of a tool's results, or None for a tool this platform does not define."""
+        return self.authorities.get(self.key(name))
+
+    def enumerates(self, name):
+        return self.key(name) in self.enumerating
 
 
+# Reading or editing a file sees the file itself; a command run reproduces a result; web tools report what a remote
+# service returned; a subagent's report is its own conclusion, not an observation.
 CLAUDE_CODE = Platform("claude-code", "mcp__task-harness__{}", meta_tools={"ToolSearch", "Skill", "TodoWrite"},
                        read_tools={"Read"}, file_tools={"Read", "Edit", "Write", "MultiEdit", "NotebookEdit"},
-                       shell_tools={"Bash", "PowerShell"}, patch_tools=set(), normalize_names=False, claude_transcript=True)
+                       shell_tools={"Bash", "PowerShell"}, patch_tools=set(), normalize_names=False, claude_transcript=True,
+                       authorities={**dict.fromkeys(["Read", "Grep", "Glob", "Edit", "Write", "MultiEdit", "NotebookEdit"], "primary-source"),
+                                    **dict.fromkeys(["Bash", "PowerShell"], "controlled-replay"),
+                                    **dict.fromkeys(["WebFetch", "WebSearch"], "external-service"),
+                                    **dict.fromkeys(["Agent", "Task"], "analyst-inference")},
+                       enumerating={"Grep", "Glob", "WebSearch"})
 # Names as opencode 1.x defines them; omO passes them to hooks in PascalCase, and key() makes both forms equal.
 OPENCODE = Platform("opencode", "task-harness_{}", meta_tools={"skill", "todowrite", "todoread", "question"},
                     read_tools={"read"}, file_tools={"read", "edit", "write", "multiedit"},
                     shell_tools={"bash", "interactive_bash"}, patch_tools={"apply_patch", "patch"},
-                    normalize_names=True, claude_transcript=False, invalid_tools={"invalid"})
+                    normalize_names=True, claude_transcript=False, invalid_tools={"invalid"},
+                    authorities={**dict.fromkeys(["read", "grep", "glob", "list", "edit", "write", "multiedit",
+                                                  "apply_patch", "patch"], "primary-source"),
+                                 **dict.fromkeys(["bash", "interactive_bash"], "controlled-replay"),
+                                 **dict.fromkeys(["webfetch", "websearch"], "external-service"),
+                                 "task": "analyst-inference"},
+                    enumerating={"grep", "glob", "list", "websearch"})
 PLATFORMS = {p.name: p for p in (CLAUDE_CODE, OPENCODE)}
 
 
@@ -122,7 +138,7 @@ def platform_of(name):
         raise HarnessError(f"unknown platform '{name}'; expected one of {sorted(PLATFORMS)}")
     return PLATFORMS[name]
 
-TEMPLATE_FILES = ["charter.md", "acceptance.json", "closure.json", "tools.json", "limits.md",
+TEMPLATE_FILES = ["charter.md", "acceptance.json", "closure.json", "limits.md",
                   "recovery-log.md", "measurements.md", "lessons.md"]
 APPEND_ONLY = ["recovery-log.md", "measurements.md", "lessons.md"]
 # Written only by the harness (hooks, MCP server, CLI). Agents must not edit them directly.
@@ -131,8 +147,8 @@ PROTECTED_FILES = {"evidence.jsonl", "unknowns.jsonl", "state.json", "calls.json
 PROTECTED_DIRS = {"frozen", ".snapshots"}
 REQUIRED_FILES = {
     "small": ["charter.md", "acceptance.json"],
-    "medium": ["charter.md", "acceptance.json", "tools.json", "recovery-log.md"],
-    "long": ["charter.md", "acceptance.json", "tools.json", "recovery-log.md", "limits.md",
+    "medium": ["charter.md", "acceptance.json", "recovery-log.md"],
+    "long": ["charter.md", "acceptance.json", "recovery-log.md", "limits.md",
              "measurements.md", "lessons.md"],
 }
 REQUIRED_CHARTER_SECTIONS = {"small": [1, 3], "medium": [1, 3, 5, 7], "long": [1, 2, 3, 4, 5, 6, 7, 8, 9, 11]}
@@ -156,8 +172,6 @@ NEXT_ACTION = {
     "acceptance_not_frozen": "실행 전에 acceptance_freeze로 완료 기준을 동결한다.",
     "acceptance_self_approved": "완료 기준을 쓴 에이전트가 아닌 사용자나 별도 에이전트의 검토를 받는다.",
     "append_only_violation": "고친 줄을 되돌린다. 의도한 수정이면 harness.py accept-edit로 이유를 기록한다.",
-    "unaudited_tool": "tools.json에 도구를 등록한다.",
-    "uncacheable_tool_marked_cacheable": "cacheable을 false로 바꾸거나 효과와 stateful 값을 다시 확인한다.",
     "unjustified_limit": "근거를 measured:ev_... / format: / protocol: / authority: 중 하나로 적는다.",
     "required_question_open": "질문에 답하거나, 완료가 아니라 미완료로 보고한다(declare_incomplete).",
     "no_binding": "closure.json bindings에 이 의무의 결과를 기록한다.",
@@ -414,7 +428,6 @@ def init_harness(root, size, platform=CLAUDE_CODE):
     d.mkdir(parents=True, exist_ok=True)
     for name in TEMPLATE_FILES:
         shutil.copyfile(TEMPLATES / name, d / name)
-    shutil.copyfile(platform.presets, d / "tool-presets.json")
     for name in ("evidence.jsonl", "unknowns.jsonl", "calls.jsonl", "hook.log"):
         (d / name).touch()
     harness_id = str(uuid.uuid4())
@@ -426,80 +439,6 @@ def init_harness(root, size, platform=CLAUDE_CODE):
                       "transcript_path": None, "session_id": None, "platform": platform.name})
     return {"root": str(Path(root).resolve()), "harness_dir": str(d.resolve()), "task_size": size,
             "platform": platform.name, "required_files": REQUIRED_FILES[size], "guides_dir": str(GUIDES)}
-
-
-# ---------------------------------------------------------------- tools registry
-
-def load_tools(root):
-    path = hdir(root) / "tools.json"
-    if not path.exists():
-        return {}
-    tools = strip_doc(load_json(path)).get("tools", {})
-    return tools if isinstance(tools, dict) else {}
-
-
-def registered_tool(tools, name, platform=CLAUDE_CODE):
-    entry = tools.get(name)
-    if entry is None and platform.normalize_names:
-        matches = [k for k in tools if not k.startswith("_") and platform.key(k) == platform.key(name)]
-        entry = tools[matches[0]] if len(matches) == 1 else None
-    if entry is None or is_ph(name) or placeholders_in(entry):
-        return None
-    return entry
-
-
-def tool_flags(entry):
-    effects = entry.get("effects", {})
-    unknown_effect = any(effects.get(k) == "unknown" for k in EFFECT_KEYS)
-    domain = entry.get("domain_effects") or {}
-    destructive = unknown_effect or any(effects.get(k) is True for k in DESTRUCTIVE_KEYS) or any(
-        isinstance(v, dict) and v.get("destructive") and v.get("value") is not False for v in domain.values())
-    read_only = not unknown_effect and not any(effects.get(k) is True for k in EFFECT_KEYS if k != "idempotent") and not any(
-        isinstance(v, dict) and v.get("value") is not False for v in domain.values())
-    return {"read_only": read_only, "destructive": destructive, "requires_user_approval": destructive,
-            "idempotent": effects.get("idempotent") is True, "open_world": effects.get("launchesProcess") is True or effects.get("accessesNetwork") is True}
-
-
-def live_availability(entry):
-    """Recompute availability now: static declaration, then required executables and environment variables."""
-    avail = entry.get("availability", {})
-    static = avail.get("available")
-    if static is False:
-        return {"available": False, "reason": avail.get("reason"), "remediation": avail.get("remediation")}
-    missing_exe = [x for x in entry.get("requires_executables") or [] if shutil.which(x) is None]
-    if missing_exe:
-        return {"available": False, "reason": f"executable not found on PATH: {', '.join(missing_exe)}",
-                "remediation": avail.get("remediation")}
-    missing_env = [x for x in entry.get("requires_env") or [] if not os.environ.get(x)]
-    if missing_env:
-        return {"available": False, "reason": f"environment variable not set: {', '.join(missing_env)}",
-                "remediation": avail.get("remediation")}
-    if static == "unknown":
-        return {"available": "unknown", "reason": avail.get("reason") or "not verified", "remediation": avail.get("remediation")}
-    return {"available": True, "reason": None, "remediation": None}
-
-
-def capabilities(root):
-    tools = load_tools(root)
-    groups = {}
-    unregistered = []
-    for name, entry in tools.items():
-        if registered_tool(tools, name) is None:
-            unregistered.append(name)
-            continue
-        flags = tool_flags(entry)
-        mode = os.environ.get("TASK_HARNESS_DESTRUCTIVE", "ask")
-        approval = "not needed" if not flags["requires_user_approval"] else {
-            "allow": "pre-approved by the operator (TASK_HARNESS_DESTRUCTIVE=allow); no prompt will appear",
-            "deny": "denied by the operator (TASK_HARNESS_DESTRUCTIVE=deny)"}.get(mode, "the user is asked before each call")
-        facts = {**live_availability(entry), **flags, "approval": approval,
-                 "evidence_authority": entry.get("evidence_authority"),
-                 "returns_external_content": entry.get("returns_external_content", True)}
-        key = canonical(facts)
-        groups.setdefault(key, {"names": [], **facts})["names"].append(name)
-    return {"computed_at": now(), "groups": sorted(groups.values(), key=lambda g: g["names"][0]),
-            "incomplete_entries": unregistered,
-            "note": "Group names are the complete list of registered tools. A tool not listed here is not registered and will be denied."}
 
 
 # ---------------------------------------------------------------- evidence
@@ -1279,51 +1218,6 @@ def check_charter(report, text, size, final):
             report.error("charter.md", "required_question_open", f"{q.get('ID')} is {status}: {q.get('질문')}")
 
 
-def check_tools(report, tools, required, final, evidence_records, size, platform=CLAUDE_CODE):
-    approvals = []
-    for name, t in tools.items():
-        if is_ph(name):
-            if required:
-                report.pending(final, "tools.json", "unfilled_placeholder", "the template tool entry has not been replaced")
-            continue
-        phs = placeholders_in(t)
-        if phs:
-            if required:
-                report.pending(final, "tools.json", "unfilled_placeholder", f"{name}: {', '.join(phs)}")
-            continue
-        effects = t.get("effects", {})
-        for k in EFFECT_KEYS:
-            if effects.get(k) not in (True, False, "unknown"):
-                report.error("tools.json", "invalid_tools", f"{name}: effects.{k} must be true, false or \"unknown\"")
-        for dname, dval in (t.get("domain_effects") or {}).items():
-            if not isinstance(dval, dict) or dval.get("value") not in (True, False, "unknown") or not isinstance(dval.get("destructive"), bool):
-                report.error("tools.json", "invalid_tools", f"{name}: domain_effects.{dname} needs value and destructive")
-        if not isinstance(t.get("returns_external_content"), bool):
-            report.error("tools.json", "invalid_tools", f"{name}: returns_external_content must be true or false")
-        if t.get("evidence_authority") not in AUTHORITIES:
-            report.error("tools.json", "invalid_tools", f"{name}: evidence_authority must be one of {AUTHORITIES}")
-        if not isinstance(t.get("enumerates", False), bool):
-            report.error("tools.json", "invalid_tools", f"{name}: enumerates must be true or false")
-        avail = t.get("availability", {})
-        if avail.get("available") not in (True, False, "unknown"):
-            report.error("tools.json", "invalid_tools", f"{name}: availability.available must be true, false or \"unknown\"")
-        elif avail.get("available") is not True and not avail.get("reason"):
-            report.error("tools.json", "invalid_tools", f"{name}: availability.reason is required when the tool is not available")
-        cache = t.get("cache", {})
-        if not isinstance(cache.get("cacheable"), bool) or not isinstance(cache.get("stateful"), bool):
-            report.error("tools.json", "invalid_tools", f"{name}: cache.cacheable and cache.stateful must be true or false")
-        elif cache["cacheable"] and (cache["stateful"] or any(effects.get(k) is not False for k in UNCACHEABLE_KEYS)):
-            report.error("tools.json", "uncacheable_tool_marked_cacheable", f"{name}: stateful or has target/filesystem/destructive/shared-state effects")
-        if tool_flags(t)["requires_user_approval"]:
-            approvals.append(name)
-    for r in evidence_records:
-        if (r.get("provenance") or {}).get("source", "").startswith("hook:") and \
-                registered_tool(tools, r.get("tool"), platform) is None:
-            (report.error if size in ("medium", "long") else report.warn)(
-                "evidence.jsonl", "unaudited_tool", f"{r['evidence_id']} was produced by '{r.get('tool')}', which is not in tools.json")
-    return approvals
-
-
 def check_limits(report, text, required, final, evidence_ids):
     for row in md_table(md_sections(text).get(1, [])):
         basis = row.get("근거", "")
@@ -1744,16 +1638,6 @@ def run_check(root, final=False):
             else:
                 report.pending(final, "acceptance.json", "acceptance_not_frozen", "acceptance.json is not frozen")
 
-    approvals = []
-    if (d / "tools.json").exists():
-        raw = _safe_load(report, d / "tools.json", "tools.json")
-        if raw is not None:
-            tools = strip_doc(raw).get("tools", {})
-            if isinstance(tools, dict):
-                approvals = check_tools(report, tools, "tools.json" in required_files, final, evidence_records, size,
-                                        platform_of(state.get("platform")))
-            else:
-                report.error("tools.json", "invalid_tools", "tools must be an object keyed by tool name")
     if (d / "limits.md").exists():
         check_limits(report, read_text(d / "limits.md"), "limits.md" in required_files, final, evidence_ids)
     for name in APPEND_ONLY:
@@ -1791,7 +1675,6 @@ def run_check(root, final=False):
         "evidence_sources": sources,
         "open_unknowns": len(open_unknowns),
         "declared_incomplete": state.get("declared_incomplete"),
-        "tools_requiring_user_approval": approvals,
         "checked_at": now(),
         "findings": report.findings,
     }

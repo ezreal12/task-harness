@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Install task-harness into one Claude Code project.
 
-  python install.py --project <dir> [--destructive ask|allow|deny] [--link-skill] [--dry-run]
+  python install.py --project <dir> [--link-skill] [--dry-run]
 
 Writes (merging with existing content, after a timestamped backup):
   <project>/.claude/settings.json   PreToolUse, PostToolUse, PostToolUseFailure and Stop hooks
@@ -48,7 +48,7 @@ def is_own_hook(command):
     return MARKER in command and "hooks.py" in command and "/opencode/scripts/" not in command
 
 
-def merged_settings(settings, destructive):
+def merged_settings(settings):
     hooks = settings.setdefault("hooks", {})
     for event, mode in EVENTS.items():
         groups = [g for g in hooks.get(event, []) if not any(is_own_hook(h.get("command", "")) for h in g.get("hooks", []))]
@@ -57,8 +57,12 @@ def merged_settings(settings, destructive):
             entry = {"matcher": "*", **entry}
         groups.append(entry)
         hooks[event] = groups
-    if destructive:
-        settings.setdefault("env", {})["TASK_HARNESS_DESTRUCTIVE"] = destructive
+    # Earlier versions set this for a tool-approval rule that no longer exists.
+    env = settings.get("env")
+    if isinstance(env, dict):
+        env.pop("TASK_HARNESS_DESTRUCTIVE", None)
+        if not env:
+            del settings["env"]
     return settings
 
 
@@ -86,15 +90,13 @@ def link_skill(project):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--project", required=True)
-    parser.add_argument("--destructive", choices=["ask", "allow", "deny"],
-                        help="how PreToolUse treats destructive tools; allow means the operator pre-approves them")
     parser.add_argument("--link-skill", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     project = Path(args.project).resolve()
     settings_path = project / ".claude" / "settings.json"
     mcp_path = project / ".mcp.json"
-    settings = merged_settings(load(settings_path), args.destructive)
+    settings = merged_settings(load(settings_path))
     mcp = merged_mcp(load(mcp_path), project)
     if args.dry_run:
         print(json.dumps({"settings": {"path": str(settings_path), "content": settings},

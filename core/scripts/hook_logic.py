@@ -64,60 +64,43 @@ def harness_tools_hint(platform):
     return f"Use the task-harness MCP tools ({names}) instead."
 
 
-def decide(root, name, inp, platform, destructive_mode):
-    """Return (decision, reason). decision None leaves the host's normal permission flow in place."""
+def decide(root, name, inp, platform):
+    """Return (decision, reason). The only decision is "deny", for calls that would write the harness's own records;
+    decision None leaves the host's normal permission flow in place."""
     if platform.is_harness_tool(name):
         return None, "harness tool"
     if platform.is_invalid(name):
         return None, "the host's report of a call it could not run; its own error message reaches the model"
+    if platform.is_meta(name):
+        return None, "agent meta tool"
     if platform.is_file(name):
         target = core.file_target(inp)
         rel = core.path_in_harness(root, target)
-        if platform.is_read(name) and core.path_in_skill(target):
-            return None, "read of the task-harness skill documents"
-        if rel is not None:
-            if platform.is_read(name):
-                return None, "read of a harness file"
-            if core.is_protected(rel):
+        if not platform.is_read(name):
+            if rel is not None and core.is_protected(rel):
                 return "deny", f".harness/{rel.as_posix()} is written only by the harness. {harness_tools_hint(platform)}"
-            return None, "edit of a harness template"
-    if platform.is_shell(name) or platform.is_patch(name):
-        hit = protected_hits(inp)
-        if hit:
-            return "deny", (f"This call touches harness-owned records or keys ({', '.join(hit)}). "
-                            "Those files are written only by the harness hooks and MCP server.")
-    if platform.is_meta(name):
-        return None, "agent meta tool"
-    entry = core.registered_tool(core.load_tools(root), name, platform)
-    if entry is None:
-        return "deny", (f"'{name}' is not registered in .harness/tools.json. Register it with its effects, "
-                        f"evidence_authority, availability and cache fields before using it (see {(core.GUIDES / 'tools.md').as_posix()}).")
-    flags = core.tool_flags(entry)
-    if not flags["read_only"]:
-        hit = protected_hits(inp)
-        if hit:
-            return "deny", (f"'{name}' can write and its arguments name harness-owned records or keys ({', '.join(hit)}). "
-                            "Those files are written only by the harness hooks and MCP server.")
-    availability = core.live_availability(entry)
-    if availability["available"] is False:
-        return "deny", f"'{name}' is unavailable: {availability['reason']}. Remediation: {availability['remediation']}"
-    if flags["requires_user_approval"]:
-        if destructive_mode == "allow":
-            return None, "destructive or unknown effects; pre-approved by the operator (TASK_HARNESS_DESTRUCTIVE=allow)"
-        if destructive_mode == "deny":
-            return "deny", f"'{name}' is registered as destructive or with unknown effects, and the operator denies such tools."
-        return "ask", f"'{name}' is registered as destructive or with unknown effects; it needs the user's approval."
-    return None, "registered tool"
+            if target and protected_hits({"path": target}):
+                return "deny", f"{target} is a harness-owned record or key; it is written only by the harness."
+        return None, "file tool"
+    # Searches, listings, web tools and subagents the platform defines do not write files themselves. Shell, patch
+    # and unknown tools (for example another MCP server's write tool) can, so their arguments are scanned.
+    if platform.authority(name) is not None and not (platform.is_shell(name) or platform.is_patch(name)):
+        return None, "built-in tool that does not write files"
+    hit = protected_hits(inp)
+    if hit:
+        return "deny", (f"This call names harness-owned records or keys ({', '.join(hit)}). "
+                        "Those files are written only by the harness hooks and MCP server.")
+    return None, "no harness-owned path in the arguments"
 
 
-def pre(root, data, platform, destructive_mode):
+def pre(root, data, platform):
     """PreToolUse: decide, then record the call. Returns (decision, reason)."""
     name = data.get("tool_name") or ""
     inp = data.get("tool_input") or {}
     remember(root, data, platform, reset_blocks=True)
     try:
-        decision, reason = decide(root, name, inp, platform, destructive_mode)
-    except Exception as exc:  # fail closed: a broken registry must not let calls through unchecked
+        decision, reason = decide(root, name, inp, platform)
+    except Exception as exc:  # fail closed: a call that cannot be checked must not reach the records unchecked
         decision, reason = "deny", f"task-harness could not evaluate this call: {exc}"
     record_call(root, {"event": "pre", "platform": platform.name, "tool_name": name, "tool_use_id": data.get("tool_use_id"),
                        "input_key": core.canonical([platform.key(name), inp]),
@@ -140,14 +123,11 @@ def post(root, data, platform, failed, result=None, limitations=()):
         record_call(root, {"event": "failure" if failed else "post", "tool_name": name, "tool_use_id": data.get("tool_use_id"), "evidence_id": None})
         log(root, {"event": event_name, "tool_name": name, "tool_use_id": data.get("tool_use_id"), "recorded": False, "reason": "not a task action"})
         return None
-    entry = core.registered_tool(core.load_tools(root), name, platform)
     limitations = list(limitations)
-    if entry is None:
-        limitations.append("tool not registered in tools.json; its evidence authority was not declared")
-    authority = entry.get("evidence_authority") if entry else "analyst-inference"
-    if authority not in core.AUTHORITIES:
+    authority = platform.authority(name)
+    if authority is None:
         authority = "analyst-inference"
-        limitations.append("tools.json evidence_authority is not a known value")
+        limitations.append(f"task-harness defines no evidence authority for '{name}' on {platform.name}")
     file_path = core.file_target(inp)
     if file_path and not Path(file_path).is_absolute():
         file_path = str(Path(root) / file_path)
@@ -159,9 +139,10 @@ def post(root, data, platform, failed, result=None, limitations=()):
     elif result is None:
         result = data.get("tool_response")
     coverage = None
-    if entry and entry.get("enumerates"):
+    if platform.enumerates(name):
         coverage = {"status": "unknown", "reasons": ["The tool did not report whether its results are complete; missing coverage is unknown, not absence."]}
-    untrusted = entry.get("returns_external_content", True) if entry else True
+    # Any result can carry text from outside the harness: file contents, command output, web pages.
+    untrusted = True
     evidence_id, duplicate = core.record_evidence(root, {
         "tool": name, "operation": name, "subject": subject, "subject_unavailable_reason": reason,
         "parameters": inp, "result": result, "confidence": "observed", "authority": authority,

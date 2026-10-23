@@ -3,7 +3,6 @@
 
   init         create <root>/.harness/
   status       show the harness state
-  capabilities recompute which registered tools are usable
   evidence     list | show | view | add-derived     (observed evidence is recorded only by hooks)
   unknown      add | update | list
   freeze       freeze acceptance.json, or record a revision
@@ -39,10 +38,6 @@ def cmd_init(a):
 
 def cmd_status(a):
     out(mcp_server.status(Path(a.root)))
-
-
-def cmd_capabilities(a):
-    out(core.capabilities(root_of(a)))
 
 
 def cmd_evidence_list(a):
@@ -131,10 +126,9 @@ def build_parser():
     p = sub.add_parser("init", parents=[common])
     p.add_argument("--size", choices=core.SIZES, required=True)
     p.add_argument("--platform", choices=sorted(core.PLATFORMS), default="claude-code",
-                   help="host whose tool names and tool presets the harness uses")
+                   help="host whose tool names the harness uses")
     p.set_defaults(func=cmd_init)
     sub.add_parser("status", parents=[common]).set_defaults(func=cmd_status)
-    sub.add_parser("capabilities", parents=[common]).set_defaults(func=cmd_capabilities)
 
     ev = sub.add_parser("evidence").add_subparsers(dest="action", required=True)
     p = ev.add_parser("list", parents=[common])

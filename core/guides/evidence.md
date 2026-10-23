@@ -6,7 +6,7 @@
 
 REA에서는 MCP 서버가 도구를 직접 실행하고 그 출력으로 근거를 만들었다. 이 하네스에서는 PostToolUse hook이 같은 일을 한다.
 
-1. 등록된 도구(Read, Bash 등)를 호출한다.
+1. 도구(Read, Bash 등)를 호출한다.
 2. 호출이 끝나면 hook이 실제 입력(`tool_input`)과 출력(`tool_response`)으로 근거 레코드를 만들고, 작업 폴더 밖에 있는 키로 서명해서 `.harness/evidence.jsonl`에 추가한다.
 3. hook이 "task-harness recorded this call as evidence ev_..."라고 알려준다. 그 ID를 결론, 질문 체크리스트, closure.json에 쓴다.
 
@@ -21,11 +21,24 @@ opencode에서는 도구가 실패하면 omO가 hook을 실행하지 않아서 �
 | `subject` | 파일 도구면 그 파일의 경로와 sha256. 아니면 null이고 `subject_unavailable_reason`에 이유 |
 | `parameters`, `result` | 실제 도구 입력과 출력 |
 | `confidence` | hook 근거는 항상 `observed` |
-| `authority` | `tools.json`의 `evidence_authority` |
-| `coverage` | `enumerates: true` 도구면 `unknown` |
-| `untrusted_content` | `tools.json`의 `returns_external_content` |
+| `authority` | 아래 "도구별 출처 등급" 표의 값 |
+| `coverage` | 검색·목록 도구(표의 "범위 unknown")면 `unknown` |
+| `untrusted_content` | 항상 true. 파일 내용, 명령 출력, 웹 결과 모두 외부 텍스트가 들어갈 수 있다 |
 | `provenance` | `hook:PostToolUse` 등, 플랫폼, 세션 ID, tool_use_id |
 | `mac` | 서명. 직접 추가하거나 고친 줄은 판정에서 `evidence_unauthenticated` 오류 |
+
+### 도구별 출처 등급
+
+hook은 도구 이름으로 출처 등급을 정한다. 이 값은 하네스 코드(`harness_core.py`의 `CLAUDE_CODE`, `OPENCODE`)에 고정되어 있고, 에이전트가 바꾸지 않는다.
+
+| 출처 등급 | Claude Code | opencode | 범위 unknown |
+| --- | --- | --- | --- |
+| `primary-source` | Read, Grep, Glob, Edit, Write, MultiEdit, NotebookEdit | read, grep, glob, list, edit, write, multiedit, apply_patch, patch | Grep, Glob / grep, glob, list |
+| `controlled-replay` | Bash, PowerShell | bash, interactive_bash | |
+| `external-service` | WebFetch, WebSearch | webfetch, websearch | WebSearch / websearch |
+| `analyst-inference` | Agent, Task | task | |
+
+표에 없는 도구(다른 MCP 서버의 도구 등)의 결과는 `analyst-inference`로 기록되고, limitations에 "task-harness defines no evidence authority"가 적힌다. 그런 결과로 더 높은 등급의 주장을 닫아야 하면, 같은 내용을 표에 있는 도구로 다시 확인한다.
 
 **관찰 근거를 직접 만들 수는 없다.** `evidence.jsonl`을 Edit/Write/Bash로 고치려 하면 PreToolUse hook이 거부한다. 다른 경로로 줄을 넣어도 서명이 없어서 판정에서 걸린다.
 
@@ -76,7 +89,7 @@ evidence_view(evidence_id="ev_...", pointer="/stdout", offset=0, length=4000)
 
 ## 조사 범위
 
-검색·목록 도구(`enumerates: true`)의 근거는 조사 범위가 `unknown`으로 기록된다. 도구가 결과가 완전한지 알려주지 않기 때문이다. 검색 결과가 비어 있어도 "조사한 범위 안에서는 찾지 못했다"라고만 쓴다. 범위를 더 확인했다면 그 근거들을 링크해서 `evidence_add_derived`로 남긴다.
+검색·목록 도구(위 표의 "범위 unknown" 열)의 근거는 조사 범위가 `unknown`으로 기록된다. 도구가 결과가 완전한지 알려주지 않기 때문이다. 검색 결과가 비어 있어도 "조사한 범위 안에서는 찾지 못했다"라고만 쓴다. 범위를 더 확인했다면 그 근거들을 링크해서 `evidence_add_derived`로 남긴다.
 
 ## unknown
 

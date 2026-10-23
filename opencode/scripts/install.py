@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Install task-harness into one opencode 1.x project. opencode 2.x is not supported.
 
-  python install.py --project <dir> [--destructive ask|allow|deny] [--link-skill] [--check] [--dry-run]
+  python install.py --project <dir> [--link-skill] [--check] [--dry-run]
 
 Writes (merging with existing content, after a timestamped backup):
   <project>/.claude/settings.json   PreToolUse, PostToolUse and Stop hooks. opencode does not read this file;
                                     omO (oh-my-openagent) reads it and runs the hooks (claude_code.hooks, on by default).
+                                    Each command carries --root <project>, because omO gives the bash PreToolUse hook
+                                    "/" as its folder in a project that is not a git repository.
   <project>/opencode.json           the task-harness stdio MCP server (opencode's own "mcp" section)
   <project>/.opencode/skills/task-harness   link to the opencode skill folder (with --link-skill)
 
@@ -51,11 +53,8 @@ def python_exe():
     return Path(sys.executable).as_posix()
 
 
-def hook_command(mode, destructive):
-    command = f'"{python_exe()}" "{(SCRIPTS / "hooks.py").as_posix()}" {mode}'
-    if mode == "pre" and destructive:
-        command += f" --destructive {destructive}"
-    return command
+def hook_command(mode, project):
+    return f'"{python_exe()}" "{(SCRIPTS / "hooks.py").as_posix()}" {mode} --root "{Path(project).resolve().as_posix()}"'
 
 
 def is_own_hook(command):
@@ -63,11 +62,11 @@ def is_own_hook(command):
     return MARKER in command and "/opencode/scripts/hooks.py" in command
 
 
-def merged_settings(settings, destructive):
+def merged_settings(settings, project):
     hooks = settings.setdefault("hooks", {})
     for event, mode in EVENTS.items():
         groups = [g for g in hooks.get(event, []) if not any(is_own_hook(h.get("command", "")) for h in g.get("hooks", []))]
-        entry = {"hooks": [{"type": "command", "command": hook_command(mode, destructive)}]}
+        entry = {"hooks": [{"type": "command", "command": hook_command(mode, project)}]}
         if event != "Stop":
             entry = {"matcher": "*", **entry}
         groups.append(entry)
@@ -75,13 +74,11 @@ def merged_settings(settings, destructive):
     return settings
 
 
-def merged_opencode(config, project, destructive):
+def merged_opencode(config, project):
     config.setdefault("$schema", "https://opencode.ai/config.json")
     server = {"type": "local", "enabled": True,
               "command": [python_exe(), (CORE_SCRIPTS / "mcp_server.py").as_posix(), "--root", Path(project).resolve().as_posix(),
                           "--platform", "opencode"]}
-    if destructive:
-        server["environment"] = {"TASK_HARNESS_DESTRUCTIVE": destructive}
     config.setdefault("mcp", {})[MARKER] = server
     return config
 
@@ -132,8 +129,6 @@ def check(project):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--project", required=True)
-    parser.add_argument("--destructive", choices=["ask", "allow", "deny"],
-                        help="how PreToolUse treats destructive tools; in opencode ask behaves as deny (no approval prompt)")
     parser.add_argument("--link-skill", action="store_true")
     parser.add_argument("--check", action="store_true", help="verify opencode 1.x, omO and the MCP entry after writing")
     parser.add_argument("--dry-run", action="store_true")
@@ -141,8 +136,8 @@ def main():
     project = Path(args.project).resolve()
     settings_path = project / ".claude" / "settings.json"
     config_path = project / "opencode.json"
-    settings = merged_settings(load(settings_path), args.destructive)
-    config = merged_opencode(load(config_path), project, args.destructive)
+    settings = merged_settings(load(settings_path), project)
+    config = merged_opencode(load(config_path), project)
     if args.dry_run:
         print(json.dumps({"settings": {"path": str(settings_path), "content": settings},
                           "opencode": {"path": str(config_path), "content": config}}, ensure_ascii=False, indent=2))
