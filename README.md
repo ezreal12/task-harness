@@ -1,8 +1,19 @@
 # task-harness
 
+Last updated: 2026-12-20
+
 여러 단계나 여러 세션에 걸치는 작업을 서명된 근거 장부, 실행 전에 동결한 완료 기준, 최종 완료 판정으로 관리하는 범용 작업 하네스다.
 REA(reverse-engineer-anything)의 8단계 통제 구조(지시 → 계약 → 근거 → 지속 → 완성 → 복구 → 제약 → 측정/검증)를 옮겼다.
 Claude Code와 opencode 1.x를 지원한다. opencode 2.x는 지원하지 않는다.
+
+## 주요 기능
+
+- **hook 기반 근거 기록**: PreToolUse가 `.harness/`의 장부 파일 직접 수정을 거부하고 모든 호출을 기록한다. PostToolUse / PostToolUseFailure가 실제 도구 입력과 출력을 서명된 관찰 근거로 기록하고 `ev_` ID를 알려준다.
+- **MCP 서버 (`task-harness`)**: 장부 조회(`harness_status`), 초기화(`harness_init`), 근거 조회·파생 근거 기록(`evidence_list`, `evidence_view`, `evidence_add_derived`), unknown 관리(`unknown_add`, `unknown_update`, `unknown_list`), 완료 기준 동결(`acceptance_freeze`), 파일 다이제스트(`file_digest`), 최종 판정(`harness_check`), 미완료 선언(`declare_incomplete`)을 제공한다.
+- **완료 기준 동결**: 작업 전에 `.harness/acceptance.json`을 채워 동결한다. 동결 후 변경은 `revise=true`와 이유가 필요하다.
+- **종료 판정**: Stop hook이 최종 판정(`harness_check(final=true)`) 통과 전 종료를 막는다. 통과하지 못하고 끝낼 수 없으면 `declare_incomplete(reason)`으로 미완료를 선언한다.
+- **사람용 CLI**: `core/scripts/harness.py`가 `init`, `status`, `evidence`, `unknown`, `freeze`, `accept-edit`, `check` 명령을 제공한다.
+- **opencode 비대화 실행기**: `opencode/scripts/run.py`가 `opencode run` 단독 실행에서 Stop 판정을 대신 적용한다.
 
 ## 폴더 구조
 
@@ -39,6 +50,8 @@ python claude-code/scripts/install.py --project <프로젝트> --link-skill
 python opencode/scripts/install.py --project <프로젝트> --link-skill --check
 ```
 
+설치기는 기존 설정과 병합하고 타임스탬프 백업을 남긴 뒤, 이 플랫폼의 task-harness 항목만 교체한다. `--dry-run`으로 기록될 내용을 먼저 확인할 수 있다.
+
 opencode판의 `--check`는 opencode가 1.x인지, omO 플러그인이 설정에 있는지, omO의 `claude_code.hooks`가 꺼져 있지 않은지, MCP 서버가 등록됐는지 확인한다.
 
 opencode에서 대화 없이 실행할 때:
@@ -47,6 +60,17 @@ opencode에서 대화 없이 실행할 때:
 python opencode/scripts/run.py --project <프로젝트> "<지시>"
 ```
 
+`run.py`는 `--model`, `--agent`, `--max-rounds`(기본 6), `--log`, `--opencode`, `--auto` 옵션을 받는다. `opencode run`에서 `"ask"`로 지정된 권한 규칙은 응답할 사람이 없어 거부되며, `--auto`는 opencode의 `--auto`를 전달한다.
+
+## 사용 절차 (요약)
+
+자세한 절차와 고정 규칙은 `claude-code/SKILL.md`, `opencode/SKILL.md`에 있다.
+
+1. `harness_status`로 초기 상태를 확인하고, 없으면 `harness_init(size)`로 `.harness/`를 만든다. `size`는 `small` / `medium` / `long`.
+2. `.harness/charter.md`와 `.harness/acceptance.json`을 채우고 `acceptance_freeze`로 완료 기준을 동결한다.
+3. 평소 도구로 작업한다. hook이 기록한 `ev_` ID를 결론에 붙이고, 계산·추론은 `evidence_add_derived`로 남긴다.
+4. `.harness/closure.json`을 채우고 `harness_check(final=true)`가 `pass`일 때만 완료로 보고한다.
+
 ## 시험
 
 ```
@@ -54,3 +78,13 @@ python -m unittest discover -s tests -v
 ```
 
 E2E 시험 결과와 알려진 한계는 `docs/work-history.md`에 있다.
+
+## 요구사항 및 주의사항
+
+- Python 3.9 이상, 표준 라이브러리만 사용한다.
+- **opencode는 1.x만 지원한다.** opencode 2.x는 플러그인 API가 바뀌어 omO와 이 하네스가 동작하지 않는다.
+- opencode판은 omO(oh-my-openagent) 플러그인이 `.claude/settings.json`의 hook을 실행하는 구조에 의존한다. omO가 없거나 `claude_code.hooks`가 꺼져 있으면 hook이 실행되지 않는다.
+- hook은 프로젝트에 `.harness/` 폴더가 없을 때는 아무것도 하지 않는다.
+- `.harness/`의 `evidence.jsonl`, `unknowns.jsonl`, `state.json`, `calls.jsonl`, `hook.log`(opencode는 `final-report.json` 포함)는 직접 고치지 않는다. hook이 거부하고, 서명이 맞지 않으면 판정에서 오류가 난다.
+- opencode에서 실패한 도구 호출은 hook이 실행되지 않아 근거로 남지 않는다. 판정에서 `calls_without_result`로 세고, MCP 도구 결과는 출력 없이 `title`만 남아 근거 `limitations`에 적힌다.
+- 운영자 설정: `TASK_HARNESS_STOP_BLOCK_CAP`(Stop hook이 연속으로 종료를 막는 최대 횟수, 기본 3. 넘으면 종료를 허용하되 `stopped_without_pass` 기록), `TASK_HARNESS_KEY_DIR`(서명 키 위치, 기본 `~/.task-harness/keys`), `TASK_HARNESS_STOP_VIA=driver`(`run.py`가 설정).
